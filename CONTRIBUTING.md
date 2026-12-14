@@ -28,9 +28,13 @@ validation on a push to `main` for the exact tagged commit, finalized release
 documentation, and NuGet.org Trusted Publishing configured for `release.yml`.
 Validation checks the visible install instructions in both READMEs, the
 release changelog entry, and the promoted API baseline before building the
-release archives. Use a plain level-two `[version] - YYYY-MM-DD` heading for
-the dated entry and give the target version only one rendered heading. Put the
-release notes in visible Markdown lists. The workflow receives the version
-after archive inspection and the isolated consumer check.
+release archives. For the first tag, use `# Changelog`, a short purpose
+paragraph, an empty `## [Unreleased]` section, and one
+`## [0.1.0] - YYYY-MM-DD` section. Put substantive Markdown bullets under
+`### Added`. The bracketed section labels may use untitled Markdown reference
+links. Comments, literal code blocks, and unused reference definitions do
+not count as release prose. Keep the purpose and notes free of pending
+publication language. The workflow receives the version after archive
+inspection and the isolated consumer check.
 
 Please send vulnerability reports through the [private reporting routes](SECURITY.md).
