@@ -38,12 +38,18 @@ the purpose, notes, and both READMEs free of pending publication claims about
 the package version being released.
 
 Before creating package output, the guard reads rendered statements with
-optional labels and time prefixes. Publication topics and supported predicates,
-such as pending NuGet approval, supply publication context. Ordinary queue
-descriptions pass. A version list can use bare versions, `version`, or
-`versions`. A bare member inherits the preceding package. An unreadable
-member interrupts inheritance, while any already resolved references still
-count. The guard compares entire version tokens, including suffixes.
+optional labels and time prefixes. It recognizes publication topics and
+predicates, including standalone, labelled, and package-qualified NuGet
+approval. Generic states such as `pending` and `deferred` can describe an
+explicit package version. A product label by itself supplies only the package
+name. Ordinary request status and queue descriptions pass.
+
+Version groups accept commas, `and`, `or`, and slashes with or without spaces.
+Use bare versions or introduce them with `version` or `versions`. Each bare
+member inherits the preceding package until a member names another package or
+cannot be read. Confirmed references still count. The guard compares whole
+version tokens, including suffixes. Separate rendered blocks and complete
+clauses joined by a conjunction carry their own status.
 
 Within this contract, pending or ambiguous publication statements and conflicting
 label and value references that involve the target fail validation. Review all
