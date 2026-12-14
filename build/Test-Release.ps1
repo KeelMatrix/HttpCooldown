@@ -107,15 +107,20 @@ $statePending = @(
     "$future$availability(?:$nugetPlace)?(?: yet)?"
     "(?:$negated|$future)$approved(?: yet)?"
 ) -join '|'
-$publicationAffirmative = "${stateLead}(?:(?:published|released)(?:$nugetPlace)?|(?:made )?available$nugetPlace)(?: (?:on |as of )?$calendarDate)?"
-$stateAffirmative = "${stateLead}(?:available|live|complete|completed)(?: (?:on |as of )?$calendarDate)?"
-$approvalAffirmative = "${stateLead}$approved(?: (?:on |as of )?$calendarDate)?"
+$publicationAffirmative = "${stateLead}(?:(?:published|released)(?:$nugetPlace)?|(?:made )?available$nugetPlace)(?: $calendarDate)?"
+$stateAffirmative = "${stateLead}(?:available|live|complete|completed)(?: $calendarDate)?"
+$approvalAffirmative = "${stateLead}$approved(?: $calendarDate)?"
 $predicate = "(?<publicationPending>$publicationPending)|$statePending|(?<publicationAffirmative>$publicationAffirmative)|(?<stateAffirmative>$stateAffirmative)|(?<approvalAffirmative>$approvalAffirmative)"
-$assertion = "^(?:(?<subject>.+?) )??(?<predicate>$predicate)(?: (?:for|of) (?<references>.+)| (?:on|until|at|as) .+)?$"
-$timePrefix = "^(?:(?:as of (?:today|now|$calendarDate|$englishDate)|at (?:present|this time|the moment)|for now|currently|presently|today),? )+"
+$assertion = "^(?:(?<subject>.+?) )??(?<predicate>$predicate)(?: (?:for|of) (?<references>.+))?$"
 $labelSeparator = '\s*[:–—]\s*| - '
 $clauseSeparator = ', *(?:(?:and|or|but|whereas|while) )?| (?:and|or|but|whereas|while) '
 $memberSeparator = ', *(?:(?:and|or) )?| (?:and|or) | */ *'
+$timeDay = "(?:$calendarDate|$englishDate|$weekday|today|tomorrow|yesterday|now)"
+$timeQualifier = "(?:(?:on|as of) $timeDay|until (?:$timeDay|approval)|at (?:noon|midnight|present|this time|the moment)|for now)"
+$timeLead = "(?<lead>^|[.!?;] |$labelSeparator|$clauseSeparator| */ *| (?:for|of) )"
+$timePrefix = "$timeLead(?:(?:$timeQualifier|currently|presently|today),? )+"
+$timeEnd = "(?=$|[.!?;]|$labelSeparator|$clauseSeparator| */ *| (?:for|of|$copula) )"
+$timeTail = "(?:,)?(?: $timeQualifier)+$timeEnd"
 $unqualifiedRelease = "$publicationArticle(?:target )?(?:$nuget )?(?:package|version)"
 $neutralSubjectPattern = "(?:${publicationArticle}(?:status|availability)|$approvalModifiers$approval(?: status)?|$unqualifiedRelease)"
 $memberPattern = @(
@@ -186,7 +191,7 @@ function Read-PublicationClause([string]$Text) {
     $cue = $approvalContext = $ownsSubject = $complete = $openReferences = $false
 
     foreach ($part in $parts) {
-        $text = ($part -replace $timePrefix, '' -replace '[.!?]+$', '').Trim()
+        $text = ($part -replace '[.!?]+$', '').Trim()
         $subject = $text
         $state = $references = $null
         $publicationPredicate = $false
@@ -312,8 +317,10 @@ function Test-PrePublicationText([string[]]$Prose, [string]$Version) {
     if (Test-DevelopmentMarker $Prose) { return $true }
 
     foreach ($block in $Prose) {
-        foreach ($sentence in ($block -split '(?<=[.!?]) |; *')) {
-            $sentence = $sentence -replace "(?<lead>^|$labelSeparator|$clauseSeparator)$($timePrefix.Substring(1))", '${lead}'
+        # Consume bounded time phrases independently of the adjoining reference.
+        # Do this before splitting so commas inside dates stay out of the lists.
+        $untimed = $block -replace $timePrefix, '${lead}' -replace $timeTail, ''
+        foreach ($sentence in ($untimed -split '(?<=[.!?]) |; *')) {
             $fragments = @($sentence -split "($clauseSeparator)")
             $text = $fragments[0]
             $subject = $null
@@ -901,6 +908,55 @@ if ($SelfTest) {
         }
         foreach ($case in $clauseCases.GetEnumerator()) {
             Assert-PublicationFixture $case.Key -Valid:$case.Value
+        }
+
+        # The same status and references must give the same result with or without time.
+        $timedReferences = [ordered]@{
+            'Other.Package v0.1.0 is published but status remains deferred for HttpCooldown v0.1.0{0}.' = $false
+            'HttpCooldown v0.1.0 is published but status remains deferred for Other.Package v0.1.0{0}.' = $true
+            'NuGet approval is pending for HttpCooldown v0.1.1{0}.' = $true
+            'NuGet approval is pending for Other.Package v0.1.0{0}.' = $true
+            'NuGet approval is pending for HttpCooldown v0.1.0-preview.1{0}.' = $true
+            'Status: pending{0} for HttpCooldown v0.1.0.' = $false
+            'NuGet approval: pending{0} for HttpCooldown v0.1.1.' = $true
+            'NuGet approval: pending{0} for Other.Package v0.1.0.' = $true
+            'NuGet approval: pending{0} for HttpCooldown v0.1.0+build.1.' = $true
+            'Status: deferred{0} of KeelMatrix.HttpCooldown version v0.1.0.' = $false
+            'Status: deferred for Other.Package v0.1.0 or HttpCooldown v0.1.0{0}.' = $false
+            'Status: deferred for Other.Package v0.1.0 or v0.1.0{0}.' = $true
+        }
+        foreach ($case in $timedReferences.GetEnumerator()) {
+            foreach ($time in @('', ' until Tuesday', ' on Tuesday', ' at noon', ' as of Tuesday')) {
+                Assert-PublicationFixture ($case.Key -f $time) -Valid:$case.Value
+            }
+        }
+
+        # Check the adjoining grammar boundaries with paired sentence variants.
+        $timeBoundaries = @(
+            @{ Statement = 'Status: deferred for Other.Package v0.1.0 or HttpCooldown v0.1.0{0}.'; Time = ' until approval'; Valid = $false }
+            @{ Statement = 'Status: deferred for HttpCooldown v0.1.0{0}/Other.Package v0.1.1.'; Time = ' until Tuesday'; Valid = $false }
+            @{ Statement = 'Status: deferred for Other.Package v0.1.1{0}, the unnamed provider, and HttpCooldown v0.1.0.'; Time = ' on Tuesday'; Valid = $false }
+            @{ Statement = 'Status: deferred for HttpCooldown v0.1.0{0}, the unnamed provider, and Other.Package v0.1.1.'; Time = ' as of Monday, December 14, 2026'; Valid = $false }
+            @{ Statement = 'Status: deferred for HttpCooldown v0.1.1{0}/v0.1.0.'; Time = ' until Tuesday'; Valid = $false }
+            @{ Statement = 'Status: deferred for HttpCooldown v0.1.0.1{0}/v0.1.0+build.1.'; Time = ' on Tuesday'; Valid = $true }
+            @{ Statement = 'Status: deferred for Other.Package v0.1.1, {0}v0.1.0.'; Time = 'as of Tuesday, '; Valid = $true }
+            @{ Statement = 'Status: deferred for {0}HttpCooldown v0.1.0.'; Time = 'as of Tuesday, '; Valid = $false }
+            @{ Statement = 'HttpCooldown v0.1.0{0} - pending NuGet approval.'; Time = ' as of Tuesday'; Valid = $false }
+            @{ Statement = 'NuGet approval is granted for HttpCooldown v0.1.0, while approval remains pending for HttpCooldown v0.1.1{0}.'; Time = ' until Tuesday'; Valid = $true }
+            @{ Statement = 'Other.Package v0.1.0 is published, while status remains deferred{0} for HttpCooldown v0.1.0.'; Time = ' as of Monday, December 14, 2026'; Valid = $false }
+            @{ Statement = 'Status: deferred for HttpCooldown v0.1.0{0} but Other.Package v0.1.0 is published.'; Time = ' at noon'; Valid = $false }
+            @{ Statement = 'NuGet approval for Other.Package v0.1.0{0}: approved for HttpCooldown v0.1.0.'; Time = ' as of Tuesday'; Valid = $false }
+            @{ Statement = 'HttpCooldown v0.1.0 is published, but remains deferred{0}.'; Time = ' until Tuesday'; Valid = $false }
+            @{ Statement = 'Other.Package v0.1.0 is published but remains deferred{0}.'; Time = ' until Tuesday'; Valid = $true }
+            @{ Statement = 'NuGet approval: granted{0} for HttpCooldown v0.1.0.'; Time = ' on 2026-01-01'; Valid = $true }
+            @{ Statement = 'Publication of HttpCooldown v0.1.0{0} is deferred.'; Time = ' on Tuesday'; Valid = $false }
+            @{ Statement = 'NuGet approval: {0}granted for HttpCooldown v0.1.0.'; Time = 'as of Monday, December 14, 2026, '; Valid = $true }
+            @{ Statement = 'HttpCooldown v0.1.0: pending requests wait for a slot{0}.'; Time = ' until Tuesday'; Valid = $true }
+            @{ Statement = 'HttpCooldown v0.1.0: retries pending{0} will wait for a slot.'; Time = ' on Tuesday afternoons'; Valid = $true }
+        )
+        foreach ($case in $timeBoundaries) {
+            Assert-PublicationFixture ($case.Statement -f '') -Valid:$case.Valid
+            Assert-PublicationFixture ($case.Statement -f $case.Time) -Valid:$case.Valid
         }
 
         foreach ($separator in @(' while ', ', while ', ' whereas ', ', whereas ', ' but ', ', but ')) {

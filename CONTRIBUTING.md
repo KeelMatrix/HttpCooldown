@@ -45,6 +45,13 @@ the status. A release topic, publication predicate, or explicit version
 provides the context for states such as `pending` and `deferred`. Ordinary
 request status and queue descriptions pass.
 
+Time qualifiers such as `until Tuesday`, `on Tuesday`, `at noon`, and
+`as of Tuesday` can qualify a clause, its status, or a reference. The check
+recognizes these phrases separately at those boundaries. A time phrase
+before or after an explicit reference keeps the same package, version, and
+status as the equivalent statement without the phrase. A comma within a
+recognized date stays part of the date.
+
 A bare label identifies a package when it is a current package alias, a
 dotted or hyphenated ID, or a name with both letters and digits or a
 lowercase-to-uppercase transition. Generic labels such as `Note` and
