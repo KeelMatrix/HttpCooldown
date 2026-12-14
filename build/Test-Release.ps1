@@ -81,25 +81,27 @@ $topic = "(?:$publicationTopic|$nuget availability|$approvalTopic)"
 $availability = '(?:published|released|(?:made )?available)'
 $nugetPlace = " (?:on|from|to) $nuget"
 $calendarDate = '[0-9]{4}-[0-9]{2}-[0-9]{2}'
-$englishDate = '(?:[^,]+, )?(?:January|February|March|April|May|June|July|August|September|October|November|December) [0-9]{1,2}(?:, [0-9]{4})?'
+$weekday = '(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)'
+$month = '(?:January|February|March|April|May|June|July|August|September|October|November|December)'
+$englishDate = "(?:$weekday, )?$month [0-9]{1,2}(?:, [0-9]{4})?"
 $negated = "$adverbs(?:(?:(?:is|are|was|were|has|had) $adverbs)?not |(?:isn|aren|wasn|weren|hasn|hadn)'t )$adverbs(?:been $adverbs)?"
 $future = "(?:(?:will|to) $adverbs(?:not )?be $adverbs|(?:has |had )?yet to be )"
 $deferred = '(?:pending|planned|scheduled|upcoming|awaited|deferred|delayed|postponed|(?:put )?on hold)'
 $unknown = '(?:TBD|unknown|unconfirmed|unclear|undecided|to be determined)'
 $approvalLead = "${stateLead}(?:$deferred )?(?:awaiting|pending) "
 
-# Each alternative matches a whole predicate. Publication predicates provide
-# context on their own. Generic states need a topic or a release reference.
+# Predicates contain only state words and venue/time modifiers. Ownership after
+# a predicate has its own slot, just like ownership before it.
 $publicationPending = @(
     "(?:$negated|$future)(?:published|released)(?:$nugetPlace)?(?: yet)?"
     "(?:$negated|$future)(?:made )?available$nugetPlace(?: yet)?"
     "${stateLead}unavailable$nugetPlace(?: yet)?"
     "${stateLead}(?:awaiting|pending|upcoming|scheduled for|planned for) $publicationArticle$publicationTopic"
-    "$approvalLead$approvalModifiers$nuget $approval(?: (?:for|of) (?<qualified>.+))?"
+    "$approvalLead$approvalModifiers$nuget $approval"
 ) -join '|'
 $statePending = @(
     "$approvalLead$approvalModifiers$approval"
-    "${stateLead}$deferred(?: (?:for|on|until|at|as) .+)?"
+    "${stateLead}$deferred"
     "${stateLead}(?:unavailable|available soon|$unknown)"
     "${negated}(?:$availability|confirmed|finalized)(?:$nugetPlace)?(?: yet)?"
     "$future$availability(?:$nugetPlace)?(?: yet)?"
@@ -108,10 +110,11 @@ $statePending = @(
 $publicationAffirmative = "${stateLead}(?:(?:published|released)(?:$nugetPlace)?|(?:made )?available$nugetPlace)(?: (?:on |as of )?$calendarDate)?"
 $stateAffirmative = "${stateLead}(?:available|live|complete|completed)(?: (?:on |as of )?$calendarDate)?"
 $approvalAffirmative = "${stateLead}$approved(?: (?:on |as of )?$calendarDate)?"
-$publicationClause = "^(?:(?<subject>.+?) )??(?:(?<publicationPending>$publicationPending)|$statePending|(?<publicationAffirmative>$publicationAffirmative)|(?<stateAffirmative>$stateAffirmative)|(?<approvalAffirmative>$approvalAffirmative))$"
-$timePrefix = "^(?:(?:(?:as of (?:today|now|$calendarDate|$englishDate)|at (?:present|this time|the moment)|for now|currently|presently|today),? |as of [^,]+, (?:[0-9]{4}, )?))+"
+$predicate = "(?<publicationPending>$publicationPending)|$statePending|(?<publicationAffirmative>$publicationAffirmative)|(?<stateAffirmative>$stateAffirmative)|(?<approvalAffirmative>$approvalAffirmative)"
+$assertion = "^(?:(?<subject>.+?) )??(?<predicate>$predicate)(?: (?:for|of) (?<references>.+)| (?:on|until|at|as) .+)?$"
+$timePrefix = "^(?:(?:as of (?:today|now|$calendarDate|$englishDate)|at (?:present|this time|the moment)|for now|currently|presently|today),? )+"
 $labelSeparator = '\s*[:–—]\s*| - '
-$clauseSeparator = ', *(?:(?:and|or|but|whereas|while) )?| (?:and|or|but|whereas) '
+$clauseSeparator = ', *(?:(?:and|or|but|whereas|while) )?| (?:and|or|but|whereas|while) '
 $memberSeparator = ', *(?:(?:and|or) )?| (?:and|or) | */ *'
 $unqualifiedRelease = "$publicationArticle(?:target )?(?:$nuget )?(?:package|version)"
 $neutralSubjectPattern = "(?:${publicationArticle}(?:status|availability)|$approvalModifiers$approval(?: status)?|$unqualifiedRelease)"
@@ -122,6 +125,14 @@ $memberPattern = @(
     "$publicationArticle(?:package )(?<package>$packageName)"
     "(?<package>$packageName)"
 ) -join '|'
+
+function Test-BarePackageName([string]$Name) {
+    # A single ordinary word could be a label or a package. Spelled-out
+    # package identifiers can use "Package <id>" to remove that ambiguity.
+    return $Name -match '[a-z]' -and (
+        $Name -match '[.-]|[0-9]' -or $Name -cmatch '[a-z][A-Z]'
+    )
+}
 
 function Read-PublicationScope([string]$Text) {
     $group = $Text -replace ' status$', ''
@@ -154,7 +165,7 @@ function Read-PublicationScope([string]$Text) {
                 @{ Package = 'HttpCooldown'; Version = $number }
             } elseif (!$owner -and $number) {
                 @{ Version = $number }
-            } elseif ($number -or $allowBarePackage -or $owner -like '*.*' -or $piece -match "^${publicationArticle}package ") {
+            } elseif ($number -or $allowBarePackage -or (Test-BarePackageName $owner) -or $piece -match "^${publicationArticle}package ") {
                 @{ Package = $owner.ToLowerInvariant(); Version = $number }
             } else {
                 @{ Unreadable = $true }
@@ -172,18 +183,22 @@ function Read-PublicationClause([string]$Text) {
     $parts = @($Text -split $labelSeparator)
     $scopes = [Collections.Generic.List[hashtable]]::new()
     $statuses = [Collections.Generic.List[string]]::new()
-    $cue = $approvalContext = $hasSubject = $complete = $openReferences = $false
+    $cue = $approvalContext = $ownsSubject = $complete = $openReferences = $false
 
     foreach ($part in $parts) {
         $text = ($part -replace $timePrefix, '' -replace '[.!?]+$', '').Trim()
         $subject = $text
-        $state = $qualified = $null
+        $state = $references = $null
         $publicationPredicate = $false
-        if ($text -match $publicationClause) {
-            $subject, $qualified = $Matches.subject, $Matches.qualified
-            $publicationPredicate = [bool]($Matches.publicationPending -or $Matches.publicationAffirmative)
-            $state = if ($Matches.approvalAffirmative) { 'Approved' }
-                elseif ($Matches.publicationAffirmative -or $Matches.stateAffirmative) { 'Finalized' }
+        $isApprovalPredicate = $false
+        if ($text -match $assertion) {
+            $match = $Matches
+            $subject = $match.subject
+            $references = $match.references
+            $publicationPredicate = [bool]($match.publicationPending -or $match.publicationAffirmative)
+            $isApprovalPredicate = $publicationPredicate -and $match.predicate -match "\b$nuget $approval\b"
+            $state = if ($match.approvalAffirmative) { 'Approved' }
+                elseif ($match.publicationAffirmative -or $match.stateAffirmative) { 'Finalized' }
                 else { 'Pending' }
         } elseif ($text -match "^(?:(?<subject>.+?) )?$copula .+$") {
             $subject = $Matches.subject
@@ -191,21 +206,23 @@ function Read-PublicationClause([string]$Text) {
         }
 
         $scope = Read-PublicationScope $subject
-        $qualification = Read-PublicationScope $qualified
         $neutralSubject = !$subject -or $subject -match "^$neutralSubjectPattern$"
+        $releaseAssertion = $scope -or $neutralSubject -or $publicationPredicate
+        $qualification = if ($references -and $releaseAssertion) { Read-PublicationScope $references }
 
         if ($scope) { $scopes.Add($scope) }
         if ($qualification) { $scopes.Add($qualification) }
-        $approvalContext = $approvalContext -or $scope.Approval -or
+        $approvalContext = $approvalContext -or $scope.Approval -or $qualification.Approval -or
             ($neutralSubject -and ($subject -match "^$approvalModifiers$approval\b")) -or
-            ($publicationPredicate -and ($text -match "\b$nuget $approval\b"))
-        $cue = $cue -or $scope.Topic -or $publicationPredicate
-        $hasSubject = $hasSubject -or $scope -or $qualification -or ($state -and !$neutralSubject)
+            $isApprovalPredicate
+        $cue = $cue -or $scope.Topic -or $qualification.Topic -or $publicationPredicate
+        $ownsSubject = $ownsSubject -or $scope.Members.Count -or $qualification.Members.Count -or
+            ($state -and !$neutralSubject -and !$scope)
         $complete = $complete -or [bool]$state
-        $openReferences = [bool]($qualified -or (!$state -and $scope.Members.Count))
+        $openReferences = ($references -and $releaseAssertion) -or (!$state -and $scope.Members.Count)
 
         # Generic request predicates only have meaning for their own subject.
-        if ($state -and ($scope -or $neutralSubject -or $publicationPredicate)) {
+        if ($state -and $releaseAssertion) {
             $statuses.Add($state)
         }
     }
@@ -220,7 +237,7 @@ function Read-PublicationClause([string]$Text) {
         Statuses = $statuses.ToArray()
         Cue = $cue
         Approval = $approvalContext
-        HasSubject = $hasSubject
+        OwnsSubject = $ownsSubject
         Complete = $complete
         OpenReferences = $openReferences
     }
@@ -304,13 +321,13 @@ function Test-PrePublicationText([string[]]$Prose, [string]$Version) {
                 $clause = Read-PublicationClause $text
                 # A completed predicate can still end in a reference list.
                 # Keep collecting members until a following assertion starts.
-                if ($i -lt $fragments.Count -and (!$clause.Complete -or
-                    ($clause.OpenReferences -and !(Read-PublicationClause $fragments[$i + 1]).Complete))) {
+                if ($i -lt $fragments.Count -and $fragments[$i] -match "^(?:$memberSeparator)$" -and
+                    (!$clause.Complete -or ($clause.OpenReferences -and !(Read-PublicationClause $fragments[$i + 1]).Complete))) {
                     $text += $fragments[$i] + $fragments[$i + 1]
                     continue
                 }
 
-                if (!$clause.HasSubject -and $subject) {
+                if (!$clause.OwnsSubject -and $subject) {
                     $clause.Scopes = $subject.Scopes
                     $clause.Cue = $clause.Cue -or $subject.Cue
                     $clause.Approval = $clause.Approval -or $subject.Approval
@@ -800,6 +817,43 @@ if ($SelfTest) {
 
         # Each row states whether the same rendered assertion can reach version output.
         $clauseCases = [ordered]@{
+            'Status: pending for HttpCooldown v0.1.0.' = $false
+            'Status: pending for HttpCooldown v0.1.1.' = $true
+            'NuGet approval is pending for HttpCooldown v0.1.0.' = $false
+            'NuGet approval is pending for HttpCooldown v0.1.1.' = $true
+            'NuGet approval is pending for Other.Package v0.1.0.' = $true
+            'NuGet approval: pending for HttpCooldown v0.1.0.' = $false
+            'NuGet approval: pending for HttpCooldown v0.1.1.' = $true
+            'NuGet approval for HttpCooldown v0.1.0 is pending for Other.Package v0.1.0.' = $false
+            'NuGet approval for Other.Package v0.1.0 is pending for HttpCooldown v0.1.0.' = $false
+            'NuGet approval for HttpCooldown v0.1.1: pending for HttpCooldown v0.1.0.' = $false
+            'NuGet approval for HttpCooldown v0.1.0: pending for HttpCooldown v0.1.1.' = $false
+            'NuGet approval for HttpCooldown v0.1.1: pending for HttpCooldown v0.1.1.' = $true
+            'NuGet approval for HttpCooldown v0.1.0: approved for Other.Package v0.1.0.' = $false
+            'NuGet approval for Other.Package v0.1.0: approved for HttpCooldown v0.1.0.' = $false
+            'NuGet approval for HttpCooldown: approved for HttpCooldown v0.1.0.' = $true
+            'Status: deferred for Other.Package v0.1.0 and HttpCooldown v0.1.0.' = $false
+            'Status: deferred for Other.Package v0.1.1 and v0.1.0.' = $true
+            'Status: deferred for Other.Package v0.1.1, the unnamed provider, and v0.1.0.' = $false
+            'Status: deferred for Other.Package v0.1.1, the unnamed provider, and v0.1.2.' = $true
+            'Status: deferred for HttpCooldown v0.1.0.1/v0.1.0-preview.1/v0.1.0+build.1.' = $true
+            'Note: planned for release to NuGet for HttpCooldown v0.1.0.' = $false
+            'Note: planned for release to NuGet for Other.Package v0.1.0.' = $true
+            'Other.Package v0.1.0 is published but status remains deferred for HttpCooldown v0.1.0.' = $false
+            'Other.Package v0.1.0 is published **and** Status: deferred for HttpCooldown v0.1.0.' = $false
+            'NuGet approval for HttpCooldown v0.1.0 is approved but remains deferred for HttpCooldown v0.1.1.' = $true
+            'NuGet approval for HttpCooldown v0.1.0 is approved but remains deferred for Other.Package v0.1.0.' = $true
+            'NuGet approval for HttpCooldown v0.1.0 is approved but remains deferred for HttpCooldown v0.1.0.' = $false
+            'NuGet approval for HttpCooldown v0.1.0 is approved but remains deferred for publication.' = $false
+            'NuGet approval for Other.Package v0.1.0 is approved but remains deferred for publication.' = $true
+            'Other.Package v0.1.0 is published but status remains deferred.' = $true
+            '7Zip4PowerShell: Awaiting NuGet approval.' = $true
+            'Other.Package: Awaiting NuGet approval.' = $true
+            'Package Polly: Awaiting NuGet approval.' = $true
+            'HttpCooldown: Awaiting NuGet approval.' = $false
+            'HttpCooldown: Requests remain temporarily deferred.' = $true
+            'Note: HttpCooldown v0.1.0: still pending requests wait for a slot.' = $true
+            'HttpCooldown v0.1.0: Requests are published by the example app and retries are pending.' = $true
             'Pending NuGet approval: HttpCooldown v0.1.0.' = $false
             'Pending NuGet approval: HttpCooldown v0.1.1.' = $true
             'Pending NuGet approval: 7Zip4PowerShell v0.1.0.' = $true
@@ -847,6 +901,12 @@ if ($SelfTest) {
         }
         foreach ($case in $clauseCases.GetEnumerator()) {
             Assert-PublicationFixture $case.Key -Valid:$case.Value
+        }
+
+        foreach ($separator in @(' while ', ', while ', ' whereas ', ', whereas ', ' but ', ', but ')) {
+            Assert-PublicationFixture "Other.Package v0.1.0 is published$($separator)Publication for HttpCooldown v0.1.0 is pending."
+            Assert-PublicationFixture "Publication for HttpCooldown v0.1.0 is pending$($separator)Other.Package v0.1.0 is published."
+            Assert-PublicationFixture "HttpCooldown v0.1.0 is published$($separator)Publication for Other.Package v0.1.0 is pending." -Valid
         }
 
         foreach ($introducer in @('', 'version ', 'versions ')) {

@@ -37,14 +37,19 @@ not count as release prose. `CHANGELOG.md` records the release state. Keep
 the purpose, notes, and both READMEs free of pending publication claims about
 the package version being released.
 
-Before creating the validation directories or package output, the shared
-tagged check in `build/Test-Release.ps1` reads rendered clauses with optional
-labels and time prefixes. Either side of a label can supply the publication
-topic, predicate, package, version, or status. A generic label such as `Note`
-supplies no package or version. A product label by itself supplies the package
-name. A release topic, publication predicate, or explicit version provides the
-context for states such as `pending` and `deferred`. Ordinary request status
-and queue descriptions pass.
+The shared tagged check in `build/Test-Release.ps1` checks rendered release
+statements before creating the validation directories or package output.
+Either side of a label can supply a topic, reference group, or status. The
+check retains references in the subject and in a `for` or `of` phrase after
+the status. A release topic, publication predicate, or explicit version
+provides the context for states such as `pending` and `deferred`. Ordinary
+request status and queue descriptions pass.
+
+A bare label identifies a package when it is a current package alias, a
+dotted or hyphenated ID, or a name with both letters and digits or a
+lowercase-to-uppercase transition. Generic labels such as `Note` and
+`Update` supply no owner. Use `Package <id>` for a package whose bare name
+could be a generic label.
 
 Version groups accept commas, `and`, `or`, and slashes with or without spaces.
 Use bare versions or introduce them with `version` or `versions`. A bare
@@ -54,15 +59,19 @@ group, a bare version inherits the preceding package until a member names
 another package or cannot be read. Confirmed references still count. The
 guard compares whole version tokens, including suffixes.
 
-Commas and conjunctions join reference list members or separate complete
-clauses. A status-only continuation such as `but remains deferred` inherits the
-preceding subject within the sentence. A new explicit subject starts its own
-scope. Sentences, semicolons, and rendered block boundaries start fresh.
+Commas, `and`, and `or` can separate assertions or join reference list
+members. `But`, `while`, and `whereas` separate clauses with or without a
+comma. A status-only continuation such as `but remains deferred` inherits
+the preceding subject within the sentence. A continuation with its own
+reference, including one after the status, uses that reference. Sentences,
+semicolons, and rendered block boundaries start fresh.
+
 Pending, unresolved, or conflicting evidence for the target blocks validation
 even when another clause reports success. Affirmative NuGet approval wording
 such as `is approved` or `has been granted` passes when the target evidence
 agrees. Independently review the finalized wording on the exact release commit.
-The workflow receives the version after archive inspection, including the
-packed README check, and the isolated consumer check.
+Archive inspection compares the packed README byte for byte with the checked
+project README. The workflow receives the version after archive inspection and
+the isolated consumer check.
 
 Please send vulnerability reports through the [private reporting routes](SECURITY.md).
