@@ -124,7 +124,7 @@ $wordStart = '(?<![\w.+-])'
 $wordEnd = '(?=$|[ !?,:–—/]|\.(?![\w]))'
 $completeVersion = "$($wordStart)v?$versionToken$wordEnd"
 $explicitPackage = 'package '
-$timeSpan = "(?<literalName>$wordStart$explicitPackage(?:package|$timeAdverb)$wordEnd)|(?<before>,? *)$wordStart$timeWord(?:,? $timeWord)*$wordEnd(?<after>,? *)"
+$timeSpan = "(?<literalName>$wordStart$explicitPackage(?:package|$timeAdverb)$wordEnd)|$wordStart$timeWord$wordEnd"
 $unqualifiedRelease = "$publicationArticle(?:target )?(?:$nuget )?(?:package|version)"
 $neutralSubjectPattern = "(?:${publicationArticle}(?:status|availability)|$approvalModifiers$approval(?: status)?|$unqualifiedRelease)"
 # A reserved time word can be a literal ID only with the Package introducer.
@@ -431,23 +431,23 @@ function Test-ContinuousPublicationPart([string]$Text, [hashtable[]]$Parts) {
 }
 
 function Resolve-PublicationCommas([string]$Sentence) {
-    # Represent the commas around a time span as one possible separator. Commas
-    # within the time span (including a date) never become separators.
+    # Only commas inside a single qualifier (such as a calendar date) belong
+    # to that qualifier. A comma between adjacent qualifiers may join members.
+    $time = [string][char]30
     $timeComma = [string][char]31
     $text = [regex]::Replace($Sentence, $timeSpan, {
         param($span)
         if ($span.Groups['literalName'].Success) { return $span.Value }
-        if (!$span.Groups['before'].Value.Contains(',') -and !$span.Groups['after'].Value.Contains(',')) {
-            return ' '
-        }
-        $before = $Sentence.Substring(0, $span.Index)
-        $after = $Sentence.Substring($span.Index + $span.Length)
-        if (!$before -or !$after -or $after -match '^[.!?]' -or
-            "$before " -match "(?:$labelSeparator| */ *| (?:for|of|and|or|but|whereas|while) )$") {
-            return ' '
-        }
-        return " $timeComma "
-    }, 'IgnoreCase').Trim()
+        return $time
+    }, 'IgnoreCase')
+
+    # No member can occur inside a run of modifiers and punctuation. Keep one
+    # candidate boundary for that gap when it contains any external comma.
+    $text = [regex]::Replace($text, "[, ]*$time[, $time]*", {
+        param($gap)
+        if ($gap.Value.Contains(',')) { return " $timeComma " }
+        return ' '
+    }).Trim()
     if (!$text.Contains($timeComma)) { return $text }
 
     # Resolve marked commas within each fixed span. The clause and scope
@@ -456,7 +456,7 @@ function Resolve-PublicationCommas([string]$Sentence) {
     for ($i = 0; $i -lt $fragments.Count; $i += 2) {
         $parts = @($fragments[$i] -split " *$timeComma *")
         if ($parts.Count -eq 1) { continue }
-        $parts = @($parts | Where-Object { $_ })
+        $parts = @($parts | ForEach-Object Trim | Where-Object { $_ -and $_ -notmatch '^[.!?]+$' })
         $readings = @(foreach ($part in $parts) {
             $reading = Read-PublicationClause $part
             $reading.Text = $part -replace '[.!?]+$', ''
@@ -1325,6 +1325,9 @@ if ($SelfTest) {
             @{ Left = 'Package Status v0.1.0'; Right = 'HttpCooldown v0.1.1'; Valid = $true }
             @{ Left = 'v0.1.1 of HttpCooldown'; Right = 'v0.1.0 of Package Status'; Valid = $true }
             @{ Left = 'Acme.Other v0.1.1'; Right = 'Package HttpCooldown v0.1.0'; Valid = $false }
+            @{ Left = 'v0.1.4 of Package Status'; Right = 'the Package KeelMatrix.HttpCooldown v0.1.0'; Valid = $false }
+            @{ Left = 'Package Status v0.1.0'; Right = 'v0.1.3 of HttpCooldown'; Valid = $true }
+            @{ Left = 'HttpCooldown v0.1.3'; Right = 'v0.1.0 of the Acme.CooldownTools'; Valid = $true }
             @{ Left = 'v0.1.0 of HttpCooldown'; Right = 'v0.1.1 of Acme.Other'; Valid = $false }
             @{ Left = 'HttpCooldown v0.1.0'; Right = 'v0.1.1 and v0.1.2'; Valid = $false }
             @{ Left = 'Package Status v0.1.1'; Right = 'Package Status v0.1.0'; Valid = $true }
@@ -1336,9 +1339,21 @@ if ($SelfTest) {
         )
         foreach ($case in $commaCases) {
             foreach ($separator in @(', ', ', presently ', ' presently, ', ', at noon ', ' at noon, ',
-                    ', as of Monday, December 14, 2026, ')) {
+                    ', as of Monday, December 14, 2026, ', ' at noon, presently ',
+                    ' as of Monday, December 14, on Tuesday, December 15, 2026, ')) {
                 Assert-PublicationFixture "NuGet approval is pending for $($case.Left)$separator$($case.Right)." -Valid:$case.Valid
             }
+        }
+
+        foreach ($separator in @(', ', ' at noon, ', ', presently ', ' at noon, presently ')) {
+            $published = 'Package Status v0.1.0 is published'
+            $pending = 'NuGet approval is pending for HttpCooldown v0.1.0'
+            Assert-PublicationFixture "$published$separator$pending."
+            Assert-PublicationFixture "$pending$separator$published."
+            $published = 'HttpCooldown v0.1.0 is published'
+            $pending = 'NuGet approval is pending for Package Status v0.1.0'
+            Assert-PublicationFixture "$published$separator$pending." -Valid
+            Assert-PublicationFixture "$pending$separator$published." -Valid
         }
 
         foreach ($id in @('Release', 'Publication', 'Package', 'Today', 'Status', 'HttpCooldown')) {

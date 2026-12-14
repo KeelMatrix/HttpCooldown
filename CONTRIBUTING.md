@@ -52,14 +52,14 @@ precede a clause or list member, follow a subject or reference, appear inside
 a predicate such as `has been deferred`, or precede the venue or a
 `for`/`of` reference. The statement
 `NuGet approval is pending, presently, for HttpCooldown v0.1.1` still refers
-to v0.1.1. Commas inside a recognized date belong to the date. The check
-keeps a comma when it separates clauses or list members. It drops an inline
-modifier's comma only when the surrounding text forms a single grammatical
-part and preserves the complete versions, package owners, and release status.
-For example, `Package HttpCooldown v0.1.1 at noon, v0.1.0` and
-`v0.1.1 of HttpCooldown, at noon v0.1.0` both refer to two HttpCooldown
-versions. In `Package Status v0.1.1, presently v0.1.0`, the second member
-inherits the literal ID `Status`.
+to v0.1.1. Commas inside a recognized date belong to the date. For commas
+outside dates, the check reads both sides before deciding whether the comma
+separates clauses or list members, even when both sides have time qualifiers.
+It drops an inline modifier's comma only when the surrounding text forms a
+single grammatical part and preserves the complete versions, package owners,
+and release status. For example, `Package Status v0.1.1 at noon, presently
+v0.1.0 of HttpCooldown` names two packages. If the second member is just
+`presently v0.1.0`, that version inherits the literal ID `Status`.
 
 Directly before a bare version, a time adverb keeps the same package and
 release status as the statement without it. The phrase `HttpCooldown v0.1.1
@@ -103,7 +103,8 @@ start fresh.
 Pending, unresolved, or conflicting evidence for the target blocks validation
 even when another clause reports success. Affirmative NuGet approval wording
 such as `is approved` or `has been granted` passes when the target evidence
-agrees. Independently review the finalized wording on the exact release commit.
+agrees. The tagged check is a structural backstop. Independently review the
+finalized wording on the exact release commit before authorizing the tag.
 Archive inspection compares the packed README byte for byte with the checked
 project README. The workflow receives the version after archive inspection and
 the isolated consumer check.
