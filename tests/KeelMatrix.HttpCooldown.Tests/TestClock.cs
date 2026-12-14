@@ -20,6 +20,7 @@ internal sealed class TestClock(DateTimeOffset? start = null) : TimeProvider
     internal TimeSpan UtcOffset { get; set; }
     internal bool FailUtc { get; set; }
     internal bool FailTimer { get; set; }
+    internal Action? BeforeTimerCreate { get; set; }
     internal Func<Task>? BeforeTimerDispose { get; set; }
 
     public override DateTimeOffset GetUtcNow()
@@ -37,6 +38,7 @@ internal sealed class TestClock(DateTimeOffset? start = null) : TimeProvider
         if (FailTimer)
             throw new InvalidOperationException("Timer unavailable.");
 
+        BeforeTimerCreate?.Invoke();
         LastDueTime = dueTime;
         ITimer timer = clock.CreateTimer(callback, state, dueTime, period);
         int live = Interlocked.Increment(ref liveTimers);

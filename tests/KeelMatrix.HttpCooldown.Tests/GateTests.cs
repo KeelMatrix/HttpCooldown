@@ -153,10 +153,96 @@ public sealed class GateTests
         AssertStatus(gate, CooldownState.Paused, TimeSpan.FromSeconds(64), 64);
 
         clock.Advance(TimeSpan.FromSeconds(1));
+        // Drive the final tick after the clock has registered all replacement timers.
+        await WaitForCondition(() => clock.TimersCreated == 128 || waiters.Any(waiter => waiter.IsCompleted));
         Assert.All(waiters, w => Assert.False(w.IsCompleted));
+        Assert.Equal(64, clock.LiveTimers);
+        Assert.Equal(64, clock.TimersDisposed);
         clock.Advance(TimeSpan.FromSeconds(63));
-        Assert.All(await Task.WhenAll(waiters).WaitAsync(Timeout), result => Assert.True(result.Waited));
+        Assert.All(await Task.WhenAll(waiters).WaitAsync(Timeout), result =>
+        {
+            Assert.True(result.Waited);
+            Assert.Equal(TimeSpan.FromSeconds(64), result.ElapsedWait);
+        });
         AssertStatus(gate, CooldownState.Open, TimeSpan.Zero, 0);
+        Assert.Equal(64, clock.PeakTimers);
+        Assert.Equal(128, clock.TimersCreated);
+        Assert.Equal(clock.TimersCreated, clock.TimersDisposed);
+        Assert.Equal(0, clock.LiveTimers);
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    [InlineData(true, 1)]
+    public async Task DeadlineCrossedDuringTimerRegistrationStillWakesWaiter(bool rearm, int overshootTicks)
+    {
+        var clock = new TestClock();
+        var gate = new CooldownGate(new(1), clock);
+        using var source = new CancellationTokenSource();
+        TimeSpan interval = TimeSpan.FromSeconds(1);
+        TimeSpan advanceDuringRegistration = interval + TimeSpan.FromTicks(overshootTicks);
+        gate.Observe(interval);
+        if (!rearm)
+            clock.BeforeTimerCreate = () => clock.Advance(advanceDuringRegistration);
+
+        Task<CooldownWaitResult> waiting = gate.WaitAsync(source.Token).AsTask();
+        if (rearm)
+        {
+            gate.Observe(interval * 2);
+            clock.BeforeTimerCreate = () => clock.Advance(advanceDuringRegistration);
+            clock.Advance(interval);
+        }
+
+        CooldownWaitResult result;
+        try
+        {
+            result = await waiting.WaitAsync(Timeout);
+        }
+        finally
+        {
+            source.Cancel();
+        }
+
+        Assert.True(result.Waited);
+        Assert.Equal(advanceDuringRegistration + (rearm ? interval : TimeSpan.Zero), result.ElapsedWait);
+        AssertStatus(gate, CooldownState.Open, TimeSpan.Zero, 0);
+        Assert.Equal(rearm ? 2 : 1, clock.TimersCreated);
+        Assert.Equal(clock.TimersCreated, clock.TimersDisposed);
+        Assert.Equal(1, clock.PeakTimers);
+        Assert.Equal(0, clock.LiveTimers);
+    }
+
+    [Fact]
+    public async Task DeadlineCrossedDuringRegistrationRechecksConcurrentExtension()
+    {
+        var clock = new TestClock();
+        var gate = new CooldownGate(new(1), clock);
+        TimeSpan interval = TimeSpan.FromSeconds(1);
+        gate.Observe(interval);
+        clock.BeforeTimerCreate = () =>
+        {
+            clock.BeforeTimerCreate = null;
+            clock.Advance(interval);
+            gate.Observe(interval * 2);
+        };
+
+        Task<CooldownWaitResult> waiting = gate.WaitAsync().AsTask();
+        await WaitForCondition(() => clock.TimersCreated == 2 || waiting.IsCompleted);
+        Assert.False(waiting.IsCompleted);
+        AssertStatus(gate, CooldownState.Paused, interval * 2, 1);
+        Assert.Equal(interval * 2, clock.LastDueTime);
+        Assert.Equal(1, clock.LiveTimers);
+        Assert.Equal(1, clock.TimersDisposed);
+
+        clock.Advance(interval * 2);
+        CooldownWaitResult result = await waiting.WaitAsync(Timeout);
+        Assert.True(result.Waited);
+        Assert.Equal(interval * 3, result.ElapsedWait);
+        AssertStatus(gate, CooldownState.Open, TimeSpan.Zero, 0);
+        Assert.Equal(1, clock.PeakTimers);
+        Assert.Equal(clock.TimersCreated, clock.TimersDisposed);
         Assert.Equal(0, clock.LiveTimers);
     }
 

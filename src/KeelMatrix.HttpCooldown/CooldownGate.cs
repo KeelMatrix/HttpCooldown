@@ -49,6 +49,7 @@ public sealed class CooldownGate
             while (true)
             {
                 Task wake;
+                long sampledAt;
                 TimeSpan remaining;
                 lock (sync)
                 {
@@ -56,15 +57,15 @@ public sealed class CooldownGate
                     if (suspended || (hasSlot && initialSuspensionVersion != suspensionVersion))
                         throw new CooldownSuspendedException();
 
-                    long now = clock.GetTimestamp();
-                    remaining = RemainingAt(now);
+                    sampledAt = clock.GetTimestamp();
+                    remaining = RemainingAt(sampledAt);
                     if (remaining == TimeSpan.Zero)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         if (!hasSlot)
                             return ImmediateAdmission;
 
-                        TimeSpan elapsed = clock.GetElapsedTime(started, now);
+                        TimeSpan elapsed = clock.GetElapsedTime(started, sampledAt);
                         waiterCount--;
                         hasSlot = false;
                         return new CooldownWaitResult(true, elapsed);
@@ -75,7 +76,7 @@ public sealed class CooldownGate
                         if (waiterCount == maximumWaiters)
                             throw new CooldownQueueFullException();
 
-                        started = now;
+                        started = sampledAt;
                         initialSuspensionVersion = suspensionVersion;
                         waiterCount++;
                         hasSlot = true;
@@ -85,7 +86,7 @@ public sealed class CooldownGate
                     wake = wakeWaiters.Task;
                 }
 
-                await DelayOrWakeAsync(remaining, wake, cancellationToken).ConfigureAwait(false);
+                await DelayOrWakeAsync(sampledAt, remaining, wake, cancellationToken).ConfigureAwait(false);
             }
         }
         finally
@@ -198,7 +199,7 @@ public sealed class CooldownGate
         wakeWaiters = null;
     }
 
-    private async Task DelayOrWakeAsync(TimeSpan remaining, Task wake, CancellationToken cancellationToken)
+    private async Task DelayOrWakeAsync(long sampledAt, TimeSpan remaining, Task wake, CancellationToken cancellationToken)
     {
         const long ticksPerMillisecond = TimeSpan.TicksPerMillisecond;
         long timerTicks = (remaining.Ticks + ticksPerMillisecond - 1) / ticksPerMillisecond * ticksPerMillisecond;
@@ -212,7 +213,10 @@ public sealed class CooldownGate
         // a recheck rearm this waiter or release the slot to another waiter.
         await using (timer.ConfigureAwait(false))
         {
-            await Task.WhenAny(elapsed.Task, wake).ConfigureAwait(false);
+            // The timer starts its relative delay at registration. If the sampled pause
+            // elapsed in that window, dispose and let the locked check use current state.
+            if (clock.GetElapsedTime(sampledAt) < remaining)
+                await Task.WhenAny(elapsed.Task, wake).ConfigureAwait(false);
         }
     }
 }
