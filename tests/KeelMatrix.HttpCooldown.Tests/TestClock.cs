@@ -24,6 +24,7 @@ internal sealed class TestClock(DateTimeOffset? start = null) : TimeProvider
     internal bool FailTimer { get; set; }
     internal bool FailTimerArm { get; set; }
     internal Action? BeforeTimerCreate { get; set; }
+    internal Action? BeforeTimerArm { get; set; }
     internal Func<Task>? BeforeTimerDispose { get; set; }
 
     public override DateTimeOffset GetUtcNow()
@@ -76,6 +77,7 @@ internal sealed class TestClock(DateTimeOffset? start = null) : TimeProvider
             if (owner.FailTimerArm)
                 return false;
 
+            owner.BeforeTimerArm?.Invoke();
             bool changed = timer.Change(dueTime, period);
             if (changed && dueTime != Timeout.InfiniteTimeSpan)
                 owner.RecordArm(dueTime);

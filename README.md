@@ -77,8 +77,9 @@ and retries follow that transport's policy. Always dispose returned responses.
   years 1900–9999. The legacy two-digit form uses the HTTP 50-year rule.
   A leap-second value must match a recorded UTC insertion. The gate converts
   dates once with the supplied UTC clock. Waiting uses monotonic time, counts
-  timer registration toward the deadline, and rounds positive timer delays
-  up to whole milliseconds.
+  timer creation and arming toward the deadline, and rounds positive timer
+  delays up to whole milliseconds. A queued call rechecks the gate when it
+  wakes. The timer provider and scheduler can delay that wake.
 - `GetStatus()` reports Open with zero remaining, Paused with positive remaining,
   or Suspended with null remaining, plus the number of outstanding waiters.
   Direct callers may use `Observe` and `WaitAsync` without an HTTP handler.

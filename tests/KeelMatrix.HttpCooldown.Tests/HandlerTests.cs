@@ -41,6 +41,38 @@ public sealed class HandlerTests
     }
 
     [Fact]
+    public async Task ArmLagDoesNotDelayTheSendPastItsCallerTimeout()
+    {
+        var clock = new TestClock();
+        var gate = new CooldownGate(new(1), clock);
+        using var callerTimeout = clock.CancelAfter(TimeSpan.FromMilliseconds(1200));
+        using var success = new HttpResponseMessage(HttpStatusCode.OK);
+        using var transport = new Transport((_, _) => Task.FromResult(success));
+        using var client = Client(gate, transport);
+        clock.BeforeTimerArm = () =>
+        {
+            clock.BeforeTimerArm = null;
+            clock.Advance(TimeSpan.FromMilliseconds(900));
+        };
+        gate.Observe(TimeSpan.FromSeconds(1));
+
+        Task<HttpResponseMessage> waiting = client.GetAsync("https://example.invalid/queued", callerTimeout.Token);
+        Assert.Equal(TimeSpan.FromMilliseconds(100), clock.LastDueTime);
+        clock.Advance(TimeSpan.FromMilliseconds(99));
+        Assert.Equal(0, transport.AsyncCalls);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.Same(success, await waiting.WaitAsync(Timeout));
+        Assert.False(callerTimeout.IsCancellationRequested);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.True(callerTimeout.IsCancellationRequested);
+        Assert.Equal(1, transport.AsyncCalls);
+        Assert.Equal(0, gate.GetStatus().WaiterCount);
+        Assert.Equal(1, clock.TimersCreated);
+        Assert.Equal(1, clock.TimersDisposed);
+        Assert.Equal(0, clock.LiveTimers);
+    }
+
+    [Fact]
     public async Task CancellationAndSuspensionPreventDispatchAndReturnTheObservingResponse()
     {
         var clock = new TestClock();

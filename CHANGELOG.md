@@ -8,7 +8,7 @@ This changelog records user-facing changes to KeelMatrix.HttpCooldown.
 
 - Share a monotonic Retry-After deadline across explicit HttpClient pools.
 - Accept ASCII delta-seconds and valid HTTP calendar dates using the supplied UTC clock.
-- Bound and cancel queued admissions using the monotonic deadline.
+- Bound and cancel queued admissions and recheck the monotonic deadline before dispatch.
 - Suspend on a valid delay that exceeds the configured maximum and resume with
   an explicit reset.
 - Support asynchronous .NET 10 HTTP pipelines with one inner send per admission.

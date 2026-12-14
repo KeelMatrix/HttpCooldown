@@ -59,7 +59,8 @@ admission. Dispose each returned response.
   calls `Reset()`. Already-admitted calls can continue.
 - The default caps are 256 waiting callers and a 24-hour cooldown. A full
   waiting queue rejects new waiters, and cancellation or `HttpClient.Timeout`
-  can end a wait before dispatch.
+  can end a wait before dispatch. Queued calls recheck the monotonic deadline
+  when they wake.
 - Each admission sends once and returns the original response. The handler
   does not replay requests.
 

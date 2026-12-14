@@ -10,12 +10,12 @@ function Get-MarkdownDocument([string]$Markdown) {
     $html = (ConvertFrom-Markdown -InputObject $Markdown).Html
     # Read the rendered hierarchy so comments, code examples and collapsed HTML
     # cannot supply the required top-level release headings or install command.
-    return ,([Xml.Linq.XElement]::Parse("<main>$html</main>"))
+    return ,([Xml.Linq.XElement]::Parse("<main>$html</main>", [Xml.Linq.LoadOptions]::PreserveWhitespace))
 }
 
 function Get-SectionContent([Xml.Linq.XElement]$Heading) {
     foreach ($element in $Heading.ElementsAfterSelf()) {
-        if ($element.Name.LocalName -cin @('h1', 'h2')) { break }
+        if ($element.Name.LocalName -in @('h1', 'h2')) { break }
         $element
     }
 }
@@ -23,6 +23,25 @@ function Get-SectionContent([Xml.Linq.XElement]$Heading) {
 function Get-ReleaseProse([string]$Text) {
     $decoded = [Net.WebUtility]::HtmlDecode([Uri]::UnescapeDataString([Net.WebUtility]::HtmlDecode($Text)))
     return ($decoded -replace '(?m)^[ \t]*(?:>[ \t]*)+' -replace '[*`]' -replace '\s+', ' ')
+}
+
+function Get-RenderedText([Xml.Linq.XElement]$Element) {
+    $parts = foreach ($node in $Element.Nodes()) {
+        if ($node -is [Xml.Linq.XText]) {
+            $node.Value
+        } elseif ($node -is [Xml.Linq.XElement]) {
+            # Inline emphasis can split a word. Rendered line breaks and block
+            # boundaries separate words, including in compact HTML.
+            if ($node.Name.LocalName -match '^(article|blockquote|br|details|div|hr|li|p|pre|section|summary|td|th|h[1-6])$') {
+                ' '
+                Get-RenderedText $node
+                ' '
+            } else {
+                Get-RenderedText $node
+            }
+        }
+    }
+    return ($parts -join '')
 }
 
 function Test-PrePublicationText([string]$Prose) {
@@ -69,40 +88,52 @@ function Assert-Release([string]$ReleaseTag, [string]$PackageVersion, [string]$C
         throw 'Release tag must match the stable package version exactly.'
     }
 
+    $document = Get-MarkdownDocument $Changelog
+    if ($document.Nodes() | Where-Object { $_ -is [Xml.Linq.XText] -and $_.Value.Trim() }) {
+        throw 'Put release notes in rendered Markdown blocks.'
+    }
+
+    $headings = @($document.Descendants() | Where-Object { $_.Name.LocalName -match '^h[1-6]$' })
     $escapedVersion = [regex]::Escape($PackageVersion)
-    $releaseHeading = [regex]::Matches($Changelog, "(?m)^## \[$escapedVersion\] - (?<date>[0-9]{4}-[0-9]{2}-[0-9]{2})\r?$")
-    $allTargetHeadings = [regex]::Matches($Changelog, "(?im)^ {0,3}#{1,6}[ \t]+\[?v?$escapedVersion(?![0-9.]).*$")
-    if ($releaseHeading.Count -ne 1 -or $allTargetHeadings.Count -ne 1) {
+    $target = "(?<![\p{L}\p{N}.])v?$escapedVersion(?![\p{L}\p{N}.])"
+    $targetHeadings = @($headings | Where-Object { (Get-ReleaseProse (Get-RenderedText $_)) -match $target })
+    if ($targetHeadings.Count -ne 1) {
         throw 'Finalize one dated changelog entry for the target version.'
     }
 
+    $heading = $targetHeadings[0]
+    $releaseHeading = [regex]::Match($heading.Value, "^\[$escapedVersion\] - (?<date>[0-9]{4}-[0-9]{2}-[0-9]{2})$")
+    if (!$releaseHeading.Success -or $heading.Name -cne 'h2' -or $heading.Parent -ne $document -or
+        ($heading.Attributes() | Where-Object Name -CNE 'id') -or $heading.HasElements) {
+        throw 'Use a plain, visible level-two heading for the dated release.'
+    }
+
     $date = [DateOnly]::MinValue
-    if (![DateOnly]::TryParseExact($releaseHeading[0].Groups['date'].Value, 'yyyy-MM-dd',
+    if (![DateOnly]::TryParseExact($releaseHeading.Groups['date'].Value, 'yyyy-MM-dd',
             [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$date) -or
         $date -gt [DateOnly]::FromDateTime([DateTime]::UtcNow)) {
         throw 'The target changelog entry needs a valid release date.'
     }
 
-    $document = Get-MarkdownDocument $Changelog
-    $headingText = $releaseHeading[0].Value.TrimEnd().Substring(3)
-    $visibleHeading = @($document.Elements('h2') | Where-Object { $_.Value -ceq $headingText })
-    if ($visibleHeading.Count -ne 1) { throw 'The target changelog heading must be visible.' }
-
-    $content = @(Get-SectionContent $visibleHeading[0])
-    $prose = Get-ReleaseProse ($content.Value -join ' ')
-    $bullets = @($content | Where-Object { $_.Name.LocalName -ceq 'ul' } |
-        ForEach-Object { $_.Elements('li') } | Where-Object { $_.Value.Trim() })
+    $content = @(Get-SectionContent $heading)
+    $prose = Get-ReleaseProse (($content | ForEach-Object { Get-RenderedText $_ }) -join ' ')
+    $bullets = @($content | Where-Object { $_.Name.LocalName -ceq 'ul' -and !$_.HasAttributes } |
+        ForEach-Object { $_.Elements('li') } | Where-Object {
+            !$_.HasAttributes -and $_.Value.Trim() -and
+                !($_.Descendants() | Where-Object { $_.Attribute('hidden') -or $_.Attribute('style') })
+        })
     if (!$bullets -or $prose -match '\b(TBD|planned|pending)\b' -or (Test-PrePublicationText $prose)) {
         throw 'The target changelog entry needs finalized release notes.'
     }
 
     if ($PackageVersion -ceq '0.1.0') {
-        $versions = [regex]::Matches($Changelog, '(?im)^ {0,3}#{1,6}[ \t]+\[?v?[0-9]+\.[0-9]+\.[0-9]+\b')
-        $categories = @($content | Where-Object { $_.Name.LocalName -cmatch '^h[3-6]$' })
-        $laterHeadings = @($visibleHeading[0].ElementsAfterSelf() | Where-Object { $_.Name.LocalName -cin @('h1', 'h2') })
+        $versions = @($headings | Where-Object { (Get-ReleaseProse (Get-RenderedText $_)) -match '^\s*\[?v?[0-9]+\.[0-9]+\.[0-9]+\b' })
+        $categories = @($content | ForEach-Object { $_.DescendantsAndSelf() } |
+            Where-Object { $_.Name.LocalName -match '^h[1-6]$' })
+        $laterHeadings = @($heading.ElementsAfterSelf() | Where-Object { $_.Name.LocalName -in @('h1', 'h2') })
         if ($versions.Count -ne 1 -or $categories.Count -ne 1 -or $laterHeadings.Count -ne 0 -or
             $content[0].Name.LocalName -cne 'h3' -or
-            $content[0].Value -cne 'Added') {
+            $content[0].Value -cne 'Added' -or ($content[0].Attributes() | Where-Object Name -CNE 'id')) {
             throw 'The first release needs a single version entry with only an Added section.'
         }
         if ($prose -match '\b(now|no longer|previously|formerly|used to|fixed|fixes|corrected|resolved|addressed|this removes|changed from)\b') {
@@ -117,7 +148,17 @@ function Assert-Release([string]$ReleaseTag, [string]$PackageVersion, [string]$C
 
 if ($SelfTest) {
     $readme = "## Install`n`n~~~sh`ndotnet add package KeelMatrix.HttpCooldown --version 0.1.0`n~~~"
-    $good = "## [Unreleased]`n`n## [0.1.0] - 2026-01-01`n`n### Added`n`n- Share cooldowns."
+    $good = "# Changelog`n`nThis changelog records user-facing changes.`n`n## [Unreleased]`n`n## [0.1.0] - 2026-01-01`n`n### Added`n`n- Share cooldowns."
+    $headings = @(
+        '### 0.1.0'
+        "0.1.0`n-----"
+        '### **0.1.0**'
+        '### [v0.1.0](https://example.invalid/version)'
+        '### &#48;.1.0'
+        '<h3>0.1.0</h3>'
+        '<div><H3>v<span>0.1</span>.0</H3></div>'
+        '> ### Pending v0.1.0'
+    )
     $publicationPhrases = @('not yet published', 'awaiting NuGet publication', 'will be published to NuGet.org',
         'NuGet publication is scheduled', 'release on NuGet.org is pending', 'scheduled for NuGet.org publication')
     $invalidLogs = @(
@@ -135,6 +176,17 @@ if ($SelfTest) {
                 'used to', 'fixed', 'fixes', 'corrected', 'resolved', 'addressed', 'this removes', 'changed from'))) {
         $invalidLogs += $good.Replace('Share cooldowns.', "Cooldowns $phrase.")
     }
+    foreach ($heading in $headings) {
+        $invalidLogs += $good.Replace('## [Unreleased]', "## [Unreleased]`n`n$heading`n`nPublication is scheduled.")
+    }
+    $invalidLogs += $good.Replace('## [0.1.0] - 2026-01-01', '<h2 hidden>[0.1.0] - 2026-01-01</h2>')
+    $invalidLogs += $good.Replace('### Added', "### Added`n`n> ### Changed")
+    $invalidLogs += $good.Replace('### Added', '<h3 hidden>Added</h3>')
+    $invalidLogs += $good.Replace('- Share cooldowns.', '<ul hidden><li>Share cooldowns.</li></ul>')
+    $invalidLogs += $good.Replace('- Share cooldowns.', '<ul><li><span hidden>Share cooldowns.</span></li></ul>')
+    $invalidLogs += $good.Replace('- Share cooldowns.', '<div></div>Publication is scheduled.<ul><li>Share cooldowns.</li></ul>')
+    $invalidLogs += $good.Replace('- Share cooldowns.', '<p>Cooldowns will<br />be pub<strong>lish</strong>ed.</p>' + "`n`n- Share cooldowns.")
+    $invalidLogs += $good.Replace('- Share cooldowns.', "- A release is **sched&#117;led**.`n- Share cooldowns.")
     $invalidReadmes = @(
         "![Status: Unreleased](https://img.shields.io/badge/Status-Unreleased-yellow)`n`n$readme"
         "![Status](https://img.shields.io/badge/Status-%55nreleased-yellow)`n`n$readme"
@@ -181,6 +233,9 @@ if ($SelfTest) {
         }
 
         Assert-Fixture 'v0.1.0' $good $readme $readme -Valid
+        $example = "~~~markdown`n### 0.1.0`n~~~"
+        $nonHeading = $good.Replace('## [Unreleased]', "## [Unreleased]`n`n$example`n`n<!-- <h3>0.1.0</h3> -->")
+        Assert-Fixture 'v0.1.0' $nonHeading $readme $readme -Valid
         Assert-Fixture 'v0.1.1' $good $readme $readme
         Assert-Fixture 'v0.1.0' $good $readme $readme -Api "#nullable enable`nPendingSymbol"
         foreach ($log in $invalidLogs) { Assert-Fixture 'v0.1.0' $log $readme $readme }

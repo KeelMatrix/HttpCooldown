@@ -36,7 +36,10 @@ public sealed class CooldownGate
     /// <summary>Waits for admission, using one slot only if the gate is paused.</summary>
     /// <param name="cancellationToken">Cancels a pending admission, including an already-cancelled immediate call.</param>
     /// <returns>Whether a slot was used and the monotonic time spent waiting.</returns>
-    /// <remarks>Timer registration time counts toward the deadline. Positive delays round up to whole milliseconds.</remarks>
+    /// <remarks>
+    /// Timer creation and arming count toward the monotonic deadline. Positive delays round up to whole milliseconds.
+    /// The timer provider and scheduler determine when a pending waiter wakes to recheck admission.
+    /// </remarks>
     /// <exception cref="CooldownQueueFullException">The gate was paused with all waiting slots in use.</exception>
     /// <exception cref="CooldownSuspendedException">The gate was suspended before admission.</exception>
     /// <exception cref="OperationCanceledException">Cancellation won before admission.</exception>
@@ -214,18 +217,26 @@ public sealed class CooldownGate
         // a recheck rearm this waiter or release the slot to another waiter.
         await using (timer.ConfigureAwait(false))
         {
-            // Registration can consume part of the sampled interval. Arm only for
-            // the remaining time, or recheck gate state immediately if it has expired.
-            TimeSpan untilDeadline = remaining - clock.GetElapsedTime(sampledAt);
-            if (untilDeadline <= TimeSpan.Zero || wake.IsCompleted || elapsed.Task.IsCompleted)
-                return;
-
+            // A relative timer can consume part of the interval inside Change.
+            // Allow one correction on the same timer without spinning on a slow provider.
             const long ticksPerMillisecond = TimeSpan.TicksPerMillisecond;
-            long timerTicks = (untilDeadline.Ticks + ticksPerMillisecond - 1) / ticksPerMillisecond * ticksPerMillisecond;
-            if (!timer.Change(TimeSpan.FromTicks(timerTicks), Timeout.InfiniteTimeSpan))
-                throw new InvalidOperationException("The cooldown timer could not be armed.");
+            TimeSpan untilDeadline = remaining - clock.GetElapsedTime(sampledAt);
+            for (int arm = 0; arm < 2; arm++)
+            {
+                if (untilDeadline <= TimeSpan.Zero || wake.IsCompleted || elapsed.Task.IsCompleted)
+                    return;
 
-            if (clock.GetElapsedTime(sampledAt) < remaining)
+                long timerTicks = (untilDeadline.Ticks + ticksPerMillisecond - 1) / ticksPerMillisecond * ticksPerMillisecond;
+                if (!timer.Change(TimeSpan.FromTicks(timerTicks), Timeout.InfiniteTimeSpan))
+                    throw new InvalidOperationException("The cooldown timer could not be armed.");
+
+                untilDeadline = remaining - clock.GetElapsedTime(sampledAt);
+                // An unchanged rounded delay would only move the wake later.
+                if (untilDeadline.Ticks > timerTicks - ticksPerMillisecond)
+                    break;
+            }
+
+            if (untilDeadline > TimeSpan.Zero)
                 await Task.WhenAny(elapsed.Task, wake).ConfigureAwait(false);
         }
     }
