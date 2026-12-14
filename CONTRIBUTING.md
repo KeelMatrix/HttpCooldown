@@ -45,14 +45,16 @@ the status. A release topic, publication predicate, or explicit version
 provides the context for states such as `pending` and `deferred`. Ordinary
 request status and queue descriptions pass.
 
-Time qualifiers such as `until Tuesday`, `on Tuesday`, `at noon`, and
-`as of Tuesday` can qualify a clause, its status, or a reference. The check
-reads the phrase and the commas that set it off together. For example,
-`NuGet approval, as of Tuesday, is pending for HttpCooldown v0.1.0` has
-the same package, version, and status as the statement without
-`, as of Tuesday,`. Commas inside a recognized date belong to the date.
-A separator between clauses or reference list members still separates them
-when either side has a time qualifier.
+The check treats adverbs such as `currently`, `presently`, and `today` like
+time phrases such as `until Tuesday`, `on Tuesday`, `at noon`, and
+`as of Tuesday`. Within the supported release statement forms, they can
+precede a clause or list member, follow a subject or reference, appear inside
+a predicate such as `has been deferred`, or precede the venue or a
+`for`/`of` reference. The statement
+`NuGet approval is pending, presently, for HttpCooldown v0.1.1` still refers
+to v0.1.1. Commas inside a recognized date belong to the date. The check
+keeps a comma when it separates clauses or list members and drops commas
+used to set off an inline modifier.
 
 A bare label identifies a package when it is a current package alias, a
 dotted or hyphenated ID, or a name with both letters and digits or a

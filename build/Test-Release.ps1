@@ -69,7 +69,7 @@ $publicationArticle = '(?:(?:the|a|this|its|our) )?'
 $packageName = '[a-z0-9_]+(?:[.-][a-z0-9_]+)*'
 $versionToken = '[0-9]+(?:\.[0-9]+){2,}(?:-[a-z0-9-]+(?:\.[a-z0-9-]+)*)?(?:\+[a-z0-9-]+(?:\.[a-z0-9-]+)*)?'
 $versionSelection = "(?:versions? )?v?(?<number>$versionToken)"
-$adverbs = '(?:(?:still|currently|presently|temporarily|officially|tentatively|provisionally|yet) )*'
+$adverbs = '(?:(?:still|temporarily|officially|tentatively|provisionally|yet) )*'
 $copula = "(?:is|are|was|were|remains|(?:has|had) ${adverbs}been)"
 $stateLead = "(?:$copula )?$adverbs"
 $nuget = 'NuGet(?:\.org)?'
@@ -118,10 +118,8 @@ $clauseSeparator = ', *(?:(?:and|or|but|whereas|while) )?| (?:and|or|but|whereas
 $memberSeparator = ', *(?:(?:and|or) )?| (?:and|or) | */ *'
 $timeDay = "(?:$calendarDate|$englishDate|$weekday|today|tomorrow|yesterday|now)"
 $timeQualifier = "(?:(?:on|as of) $timeDay|until (?:$timeDay|approval)|at (?:noon|midnight|present|this time|the moment)|for now)"
-$timeWord = "(?>$timeQualifier|currently|presently|today)"
-$timeBoundary = "^|$labelSeparator|$clauseSeparator| */ *| (?:for|of) "
-$timeSpan = "(?<lead>(?<prefix>$timeBoundary)| )(?<time>$timeWord(?:,? $timeWord)*)(?=$|[.!?,:–—/ ])(?<comma>,?)"
-$timeEnd = "^(?:$|[.!?]|$labelSeparator|$clauseSeparator| */ *| (?:for|of|$copula) )"
+$timeWord = "(?>$timeQualifier|(?:currently|presently|today)(?! (?:versions? )?v?$versionToken))"
+$timeSpan = "(?<before>,? *)(?<![\w.+-])$timeWord(?:,? $timeWord)*(?=$|[ !?,:–—/]|\.(?![\w]))(?<after>,? *)"
 $unqualifiedRelease = "$publicationArticle(?:target )?(?:$nuget )?(?:package|version)"
 $neutralSubjectPattern = "(?:${publicationArticle}(?:status|availability)|$approvalModifiers$approval(?: status)?|$unqualifiedRelease)"
 $memberPattern = @(
@@ -331,48 +329,58 @@ function Read-PublicationClauses([string]$Sentence) {
     }
 }
 
-function Remove-PublicationTime([string]$Sentence) {
-    $modifiers = [regex]::Matches($Sentence, $timeSpan, 'IgnoreCase')
-    if (!$modifiers.Count) { return $Sentence }
+function Test-PublicationAssertionForm([string]$Text) {
+    if (($Text.Trim() -replace '[.!?]+$', '') -notmatch $assertion) { return $false }
 
-    $text = [Text.StringBuilder]::new()
-    $offset = 0
-    foreach ($modifier in $modifiers) {
-        $null = $text.Append($Sentence, $offset, $modifier.Index - $offset)
-        $offset = $modifier.Index + $modifier.Length
-        $following = $Sentence.Substring($offset)
-        $next = $following.TrimStart()
-        $lead = $modifier.Groups['lead'].Value
-        $comma = $modifier.Groups['comma'].Value
-        $qualifier = $modifier.Groups['time'].Value -match "^$timeQualifier"
-        $inline = $lead -match '^(?: |, *)$'
-        $hasSpace = $following.StartsWith(' ')
-        $hasComma = $comma -or $lead.StartsWith(',')
-
-        # A modifier between parts of one assertion owns its adjoining commas.
-        # A complete left clause can instead precede a new status continuation.
-        $joinsAssertion = $inline -and $qualifier -and (
-            $next -match '^(?:for|of) ' -or
-            ($hasComma -and (
-                $text.ToString() -match ' (?:for|of)$' -or
-                ($next -match "^(?:$copula |(?:$predicate)(?=$|[ .,!?:]))" -and
-                    !(Read-PublicationClauses ($text.ToString()) | Select-Object -Last 1).Complete)
-            ))
-        )
-        if ($joinsAssertion) {
-            if (!$hasSpace) { $null = $text.Append(' ') }
-        } elseif ($modifier.Groups['prefix'].Success -and $next -and ($comma -or $hasSpace)) {
-            # The modifier starts a clause, label value or list member.
-            $boundary = if ($hasSpace) { $lead.TrimEnd() } else { $lead }
-            $null = $text.Append($boundary)
-        } elseif ($inline -and $qualifier -and "$comma$following" -match $timeEnd) {
-            # A trailing qualifier leaves the boundary to its right.
-            $null = $text.Append($comma)
-        } else {
-            $null = $text.Append($modifier.Value)
-        }
+    $subject, $references = $Matches.subject, $Matches.references
+    if ($subject -and $subject -notmatch "^$neutralSubjectPattern$") {
+        $scope = Read-PublicationScope $subject
+        if (!$scope -or ($scope.Members | Where-Object Unreadable)) { return $false }
     }
-    return $text.Append($Sentence, $offset, $Sentence.Length - $offset).ToString().Trim()
+    if ($references) {
+        $scope = Read-PublicationScope $references
+        if (!$scope -or ($scope.Members | Where-Object Unreadable)) { return $false }
+    }
+    return $true
+}
+
+function Remove-PublicationTime([string]$Sentence) {
+    # Represent the commas around a time span as one possible separator. Commas
+    # within the time span (including a date) never become separators.
+    $timeComma = [string][char]31
+    $text = [regex]::Replace($Sentence, $timeSpan, {
+        param($span)
+        if (!$span.Groups['before'].Value.Contains(',') -and !$span.Groups['after'].Value.Contains(',')) {
+            return ' '
+        }
+        $before = $Sentence.Substring(0, $span.Index)
+        $after = $Sentence.Substring($span.Index + $span.Length)
+        if (!$before -or !$after -or $after -match '^[.!?]' -or
+            "$before " -match "(?:$labelSeparator| */ *| (?:for|of|and|or|but|whereas|while) )$") {
+            return ' '
+        }
+        return " $timeComma "
+    }, 'IgnoreCase').Trim()
+    if (!$text.Contains($timeComma)) { return $text }
+
+    # The fixed separators fence off the possible commas. A comma disappears
+    # only inside a complete subject/predicate/reference form. Otherwise it
+    # remains available to the clause parser as a clause or list separator.
+    $fragments = @($text -split "($labelSeparator|$clauseSeparator| */ *)")
+    for ($i = 0; $i -lt $fragments.Count; $i += 2) {
+        $parts = @($fragments[$i] -split " *$timeComma *")
+        if ($parts.Count -eq 1) { continue }
+
+        $groups = [Collections.Generic.List[string]]::new()
+        for ($start = 0; $start -lt $parts.Count; $start = $end + 1) {
+            for ($end = $parts.Count - 1; $end -gt $start; $end--) {
+                if (Test-PublicationAssertionForm ($parts[$start..$end] -join ' ')) { break }
+            }
+            $groups.Add(($parts[$start..$end] -join ' '))
+        }
+        $fragments[$i] = $groups -join ', '
+    }
+    return (($fragments -join '') -replace ' +', ' ').Trim()
 }
 
 function Test-PrePublicationText([string[]]$Prose, [string]$Version) {
@@ -1051,6 +1059,68 @@ if ($SelfTest) {
         foreach ($case in $qualifiedClauses.GetEnumerator()) {
             Assert-PublicationFixture ($case.Key -f '', '') -Valid:$case.Value
             Assert-PublicationFixture ($case.Key -f ', as of Monday, December 14, 2026,', 'at noon, ') -Valid:$case.Value
+        }
+
+        # A time modifier must preserve both status and the exact reference at each position.
+        $timedAssertions = @(
+            @{ Text = 'NuGet approval{0} is pending for {1}.'; Pending = $true }
+            @{ Text = 'NuGet approval is pending{0} for {1}.'; Pending = $true }
+            @{ Text = 'Status: deferred{0} of {1}.'; Pending = $true }
+            @{ Text = '{1} has{0} been deferred.'; Pending = $true }
+            @{ Text = '{1} has been{0} deferred.'; Pending = $true }
+            @{ Text = '{1} is{0} pending publication.'; Pending = $true }
+            @{ Text = '{1} will{0} not be available on NuGet.org.'; Pending = $true }
+            @{ Text = '{1} will not{0} be available on NuGet.org.'; Pending = $true }
+            @{ Text = '{1} will not be{0} available on NuGet.org.'; Pending = $true }
+            @{ Text = '{1} will not be available{0} on NuGet.org.'; Pending = $true }
+            @{ Text = 'NuGet approval for {1} has{0} been granted.'; Pending = $false }
+            @{ Text = 'NuGet approval is granted{0} for {1}.'; Pending = $false }
+            @{ Text = '{1} is available{0} on NuGet.org.'; Pending = $false }
+        )
+        $modifiers = @('')
+        foreach ($word in @('currently', 'presently', 'today', 'at noon', 'as of Tuesday')) {
+            $modifiers += " $word", ", $word,"
+        }
+        foreach ($case in $timedAssertions) {
+            foreach ($reference in @('HttpCooldown v0.1.0', 'HttpCooldown v0.1.1', 'KeelMatrix.HttpCooldown version 0.1.1', 'Other.Package v0.1.0')) {
+                $valid = !$case.Pending -or $reference -cne 'HttpCooldown v0.1.0'
+                foreach ($modifier in $modifiers) {
+                    Assert-PublicationFixture ($case.Text -f $modifier, $reference) -Valid:$valid
+                }
+            }
+        }
+
+        $combinedCases = [ordered]@{
+            'NuGet approval is pending{0} for Today v0.1.0.' = $true
+            'NuGet approval is pending{0} for Other.Today v0.1.0.' = $true
+            'NuGet approval for KeelMatrix.HttpCooldown version 0.1.0{0} is pending.' = $false
+            'HttpCooldown v0.1.0 will not be available on{0} NuGet.org.' = $false
+            'NuGet approval for HttpCooldown v0.1.0: approved{0} for Other.Package v0.1.0.' = $false
+            'NuGet approval for Other.Package v0.1.0: approved{0} for HttpCooldown v0.1.0.' = $false
+            'NuGet approval for HttpCooldown v0.1.0: approved{0} for v0.1.0.' = $true
+            'NuGet approval is pending{0} for HttpCooldown v0.1.0.1 or 0.1.0+build.1.' = $true
+            'Other.Package v0.1.0 is published but status remains deferred{0} for HttpCooldown v0.1.0.' = $false
+            'HttpCooldown v0.1.0 is published but status remains deferred{0} for Other.Package v0.1.0.' = $true
+            'HttpCooldown v0.1.0 is published;status remains deferred{0} for Other.Package v0.1.0.' = $true
+            'Other.Package v0.1.0 is published; status remains deferred{0} for HttpCooldown v0.1.0.' = $false
+            'Publication is pending for Other.Package v0.1.0, {1}v0.1.0.' = $true
+            'Publication is pending for HttpCooldown v0.1.1, {1}v0.1.0.' = $false
+            'Publication of HttpCooldown v0.1.0, {1}the unnamed provider, or Other.Package v0.1.0 is published.' = $false
+            'HttpCooldown v0.1.0 is published, {1}Other.Package v0.1.0 remains deferred.' = $true
+            'HttpCooldown v0.1.0 is published, {1}remains deferred.' = $false
+            'HttpCooldown v0.1.0. {1}Requests are pending.' = $true
+            'HttpCooldown v0.1.0: Requests{0} are pending.' = $true
+            'NuGet **approval**{0} is pend&#105;ng for [HttpCooldown v0.1.0](https://example.invalid/package).' = $false
+            'HttpCooldown v0.1.0 has{0}<br />been deferred.' = $false
+            'NuGet approval{0} is pending{0} for Other.Package v0.1.0.' = $true
+            'HttpCooldown v0.1.0 has{0} been{0} deferred.' = $false
+        }
+        foreach ($case in $combinedCases.GetEnumerator()) {
+            foreach ($time in @('', 'currently', 'as of Monday, December 14, 2026')) {
+                $inline = if ($time) { ", $time," } else { '' }
+                $prefix = if ($time) { "$time, " } else { '' }
+                Assert-PublicationFixture ($case.Key -f $inline, $prefix) -Valid:$case.Value
+            }
         }
 
         foreach ($separator in @(' while ', ', while ', ' whereas ', ', whereas ', ' but ', ', but ')) {
