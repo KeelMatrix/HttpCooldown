@@ -2,21 +2,31 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace KeelMatrix.HttpCooldown.Tests;
 
-internal sealed class TestClock : TimeProvider
+internal sealed class TestClock(DateTimeOffset? start = null) : TimeProvider
 {
-    private readonly FakeTimeProvider clock = new(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+    private readonly FakeTimeProvider clock = new(start ?? new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
     private int liveTimers;
     private int timersCreated;
+    private int timersDisposed;
+    private int peakTimers;
+    private int utcReads;
 
     internal int LiveTimers => Volatile.Read(ref liveTimers);
     internal int TimersCreated => Volatile.Read(ref timersCreated);
+    internal int TimersDisposed => Volatile.Read(ref timersDisposed);
+    internal int PeakTimers => Volatile.Read(ref peakTimers);
+    internal int UtcReads => Volatile.Read(ref utcReads);
     internal TimeSpan LastDueTime { get; private set; }
     internal TimeSpan UtcOffset { get; set; }
     internal bool FailUtc { get; set; }
     internal bool FailTimer { get; set; }
+    internal Func<Task>? BeforeTimerDispose { get; set; }
 
-    public override DateTimeOffset GetUtcNow() =>
-        FailUtc ? throw new InvalidOperationException("Clock unavailable.") : clock.GetUtcNow() + UtcOffset;
+    public override DateTimeOffset GetUtcNow()
+    {
+        Interlocked.Increment(ref utcReads);
+        return FailUtc ? throw new InvalidOperationException("Clock unavailable.") : clock.GetUtcNow() + UtcOffset;
+    }
 
     public override long GetTimestamp() => clock.GetTimestamp();
     public override long TimestampFrequency => clock.TimestampFrequency;
@@ -29,7 +39,16 @@ internal sealed class TestClock : TimeProvider
 
         LastDueTime = dueTime;
         ITimer timer = clock.CreateTimer(callback, state, dueTime, period);
-        Interlocked.Increment(ref liveTimers);
+        int live = Interlocked.Increment(ref liveTimers);
+        int peak = PeakTimers;
+        while (live > peak)
+        {
+            int previous = Interlocked.CompareExchange(ref peakTimers, live, peak);
+            if (previous == peak)
+                break;
+
+            peak = previous;
+        }
         Interlocked.Increment(ref timersCreated);
         return new CountedTimer(this, timer);
     }
@@ -42,17 +61,30 @@ internal sealed class TestClock : TimeProvider
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref disposed, 1) == 0)
-            {
-                timer.Dispose();
-                Interlocked.Decrement(ref owner.liveTimers);
-            }
+            Interlocked.Increment(ref owner.timersDisposed);
+            if (Interlocked.Exchange(ref disposed, 1) != 0)
+                return;
+
+            if (owner.BeforeTimerDispose is { } barrier)
+                barrier().GetAwaiter().GetResult();
+
+            timer.Dispose();
+            Interlocked.Decrement(ref owner.liveTimers);
         }
 
-        public ValueTask DisposeAsync()
+        public async ValueTask DisposeAsync()
         {
-            Dispose();
-            return ValueTask.CompletedTask;
+            Interlocked.Increment(ref owner.timersDisposed);
+            if (Interlocked.Exchange(ref disposed, 1) != 0)
+                return;
+
+            if (owner.BeforeTimerDispose is { } barrier)
+            {
+                await barrier();
+            }
+
+            await timer.DisposeAsync();
+            Interlocked.Decrement(ref owner.liveTimers);
         }
     }
 }

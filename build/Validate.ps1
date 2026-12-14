@@ -73,17 +73,25 @@ $rejected = $false
 try { Assert-WebsiteMetadata $manifest $badMetadata } catch { $rejected = $true }
 if (!$rejected) { throw 'The website metadata guard accepted conflicting role tags.' }
 
+$localConfig = @('keelmatrix.telemetry.json', 'examples/SharedPool/keelmatrix.telemetry.json',
+    '.env', 'examples/SharedPool/.env', 'examples/SharedPool/.env.local')
 $ignored = @('.vs/cache/file', '.idea/workspace.xml', 'test.user', 'test.suo', 'test.userprefs',
     'TestResults/results.trx', '.DS_Store', 'diagnostic.log', 'project.cache', '.env.local', 'settings.local.json',
-    'src/a/bin/output.dll', 'src/a/obj/generated.cs', 'local/file.nupkg', 'local/file.snupkg')
+    'src/a/bin/output.dll', 'src/a/obj/generated.cs', 'local/file.nupkg', 'local/file.snupkg') + $localConfig
 Assert-Ignores (Get-Location).Path $ignored
+$tracked = @(git ls-files -- ':(glob)**/keelmatrix.telemetry.json' ':(glob)**/.env' ':(glob)**/.env.*')
+if ($tracked) { throw "Repository tracks private configuration: $($tracked -join ', ')." }
+
 $ignoreControl = Join-Path $work 'ignore-control'
 git init --quiet $ignoreControl
-(Get-Content .gitignore | Where-Object { $_ -cne '.vs/' }) | Set-Content (Join-Path $ignoreControl '.gitignore')
-$rejected = $false
-try { Assert-Ignores $ignoreControl @('.vs/cache/file') } catch { $rejected = $true }
-if (!$rejected) { throw 'The ignore guard accepted a missing rule.' }
-Write-Host 'Evaluated website metadata, project roles and IDE ignores passed, including negative controls.'
+(Get-Content .gitignore | Where-Object { $_ -cnotin @('.vs/', 'keelmatrix.telemetry.json') }) |
+    Set-Content (Join-Path $ignoreControl '.gitignore')
+foreach ($path in @('.vs/cache/file', $localConfig[0], $localConfig[1])) {
+    $rejected = $false
+    try { Assert-Ignores $ignoreControl @($path) } catch { $rejected = $true }
+    if (!$rejected) { throw "The ignore guard accepted a missing rule for $path." }
+}
+Write-Host 'Website metadata, project roles and IDE and configuration ignores passed, including negative controls.'
 
 & "$PSScriptRoot/Test-Release.ps1" -Tag "v$($metadata.PackageVersion)" -Version $metadata.PackageVersion -SelfTest
 if ($Tag) { & "$PSScriptRoot/Test-Release.ps1" -Tag $Tag -Version $metadata.PackageVersion }

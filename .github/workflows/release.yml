@@ -32,11 +32,24 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $commit = git rev-parse HEAD
-          $runs = gh run list --repo $env:GITHUB_REPOSITORY --workflow ci.yml --commit $commit --status success --json displayTitle,headSha |
+          $commit = (git rev-parse HEAD).Trim()
+          $runs = gh api --method GET "repos/$env:GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" `
+              -f event=push -f branch=main -f "head_sha=$commit" -f per_page=1 |
               ConvertFrom-Json
-          if (!($runs | Where-Object { $_.headSha -ceq $commit -and $_.displayTitle -ceq "CI full / $commit" })) {
-              throw 'A successful full CI run is required on the tagged commit.'
+          $run = $runs.workflow_runs | Select-Object -First 1
+          if (!$run -or $run.head_sha -cne $commit -or $run.head_branch -cne 'main' -or
+              $run.event -cne 'push' -or $run.status -cne 'completed' -or $run.conclusion -cne 'success') {
+              throw 'The exact tagged commit requires a successful CI push run on main.'
+          }
+          $jobs = (gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$($run.id)/attempts/$($run.run_attempt)/jobs?per_page=100" |
+              ConvertFrom-Json).jobs
+          foreach ($os in @('windows-latest', 'ubuntu-latest', 'macos-latest')) {
+              $job = @($jobs | Where-Object name -CEQ "Validate ($os)")
+              $full = @($job.steps | Where-Object name -CEQ 'Verify full build, tests, package and clean consumer')
+              if ($job.Count -ne 1 -or $job[0].status -cne 'completed' -or $job[0].conclusion -cne 'success' -or
+                  $full.Count -ne 1 -or $full[0].status -cne 'completed' -or $full[0].conclusion -cne 'success') {
+                  throw "The exact tagged commit requires a successful full validation on $os."
+              }
           }
       - uses: actions/setup-dotnet@v6
         with:

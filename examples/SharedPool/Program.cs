@@ -3,6 +3,8 @@ using System.Net;
 using System.Net.Http.Headers;
 using KeelMatrix.HttpCooldown;
 
+Environment.SetEnvironmentVariable("KEELMATRIX_NO_TELEMETRY", "1");
+
 TimeSpan pause = TimeSpan.FromSeconds(1);
 var gate = new CooldownGate(new CooldownOptions(maximumWaiters: 1));
 using var aTransport = new DemoTransport(pause);

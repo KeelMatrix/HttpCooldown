@@ -198,6 +198,8 @@ public sealed class GateTests
         Task<CooldownWaitResult> waiting = gate.WaitAsync().AsTask();
         gate.Reset();
         Assert.True((await waiting.WaitAsync(Timeout)).Waited);
+        Assert.Equal(1, clock.PeakTimers);
+        Assert.Equal(clock.TimersCreated, clock.TimersDisposed);
     }
 
     [Theory]
@@ -229,7 +231,133 @@ public sealed class GateTests
 
             AssertStatus(gate, CooldownState.Open, TimeSpan.Zero, 0);
             Assert.Equal(0, clock.LiveTimers);
+            Assert.Equal(1, clock.PeakTimers);
+            Assert.Equal(clock.TimersCreated, clock.TimersDisposed);
         }
+    }
+
+    [Fact]
+    public async Task RepeatedExtensionsKeepThePreviousTimerUntilTeardownFinishes()
+    {
+        var clock = new TestClock();
+        var gate = new CooldownGate(new(1), clock);
+        TimeSpan interval = TimeSpan.FromMilliseconds(1024);
+        gate.Observe(interval);
+        Task<CooldownWaitResult> waiting = gate.WaitAsync().AsTask();
+
+        for (int expectedTimers = 1; expectedTimers <= 4; expectedTimers++)
+        {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            clock.BeforeTimerDispose = () =>
+            {
+                entered.TrySetResult();
+                return release.Task;
+            };
+            clock.Advance(interval / 2);
+            gate.Observe(interval);
+            Task expiry = Task.Run(() => clock.Advance(interval / 2));
+            try
+            {
+                await entered.Task.WaitAsync(Timeout);
+                await Assert.ThrowsAsync<TimeoutException>(() => waiting.WaitAsync(TimeSpan.FromMilliseconds(50)));
+                Assert.Equal(expectedTimers, clock.TimersCreated);
+                Assert.Equal(1, clock.LiveTimers);
+                AssertStatus(gate, CooldownState.Paused, interval / 2, 1);
+            }
+            finally { release.TrySetResult(); }
+
+            await expiry.WaitAsync(Timeout);
+            await WaitForCondition(() => clock.TimersCreated > expectedTimers);
+            interval /= 2;
+        }
+
+        clock.BeforeTimerDispose = null;
+        clock.Advance(interval);
+        Assert.True((await waiting.WaitAsync(Timeout)).Waited);
+        Assert.Equal(1, clock.PeakTimers);
+        Assert.Equal(5, clock.TimersCreated);
+        Assert.Equal(5, clock.TimersDisposed);
+        AssertStatus(gate, CooldownState.Open, TimeSpan.Zero, 0);
+        Assert.Equal(0, clock.LiveTimers);
+    }
+
+    [Theory]
+    [InlineData("expiry")]
+    [InlineData("reset")]
+    [InlineData("suspension")]
+    [InlineData("cancel")]
+    [InlineData("expiry then cancel")]
+    public async Task AnotherWaiterCannotReuseTheSlotDuringTimerTeardown(string transition)
+    {
+        var clock = new TestClock();
+        var gate = new CooldownGate(new(1), clock);
+        using var source = new CancellationTokenSource();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        clock.BeforeTimerDispose = () =>
+        {
+            entered.TrySetResult();
+            return release.Task;
+        };
+        TimeSpan pause = TimeSpan.FromSeconds(1);
+        gate.Observe(pause);
+        Task<CooldownWaitResult> first = gate.WaitAsync(source.Token).AsTask();
+        Task wake = Task.Run(() =>
+        {
+            switch (transition)
+            {
+                case "expiry":
+                case "expiry then cancel":
+                    clock.Advance(pause);
+                    break;
+                case "reset":
+                    gate.Reset();
+                    break;
+                case "suspension":
+                    gate.Observe(TimeSpan.FromDays(2));
+                    gate.Reset();
+                    break;
+                case "cancel":
+                    source.Cancel();
+                    break;
+            }
+        });
+
+        try
+        {
+            await entered.Task.WaitAsync(Timeout);
+            if (transition == "expiry then cancel")
+                source.Cancel();
+
+            await Assert.ThrowsAsync<TimeoutException>(() => first.WaitAsync(TimeSpan.FromMilliseconds(50)));
+            gate.Observe(pause);
+            await Assert.ThrowsAsync<CooldownQueueFullException>(() => gate.WaitAsync().AsTask());
+            AssertStatus(gate, CooldownState.Paused, pause, 1);
+            Assert.Equal(1, clock.LiveTimers);
+        }
+        finally { release.TrySetResult(); }
+
+        await wake.WaitAsync(Timeout);
+        if (transition == "suspension")
+            await Assert.ThrowsAsync<CooldownSuspendedException>(() => first.WaitAsync(Timeout));
+        else if (source.IsCancellationRequested)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(Timeout));
+        else
+        {
+            clock.Advance(pause);
+            Assert.True((await first.WaitAsync(Timeout)).Waited);
+        }
+
+        Assert.Equal(0, clock.LiveTimers);
+        gate.Observe(pause);
+        Task<CooldownWaitResult> replacement = gate.WaitAsync().AsTask();
+        gate.Reset();
+        Assert.True((await replacement.WaitAsync(Timeout)).Waited);
+        Assert.Equal(1, clock.PeakTimers);
+        Assert.Equal(clock.TimersCreated, clock.TimersDisposed);
+        Assert.Equal(0, clock.LiveTimers);
+        AssertStatus(gate, CooldownState.Open, TimeSpan.Zero, 0);
     }
 
     private static async Task WaitForCondition(Func<bool> ready)

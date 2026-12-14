@@ -1,7 +1,9 @@
 name: CI
-run-name: CI ${{ inputs.pre_icon && 'pre-icon' || 'full' }} / ${{ github.sha }}
+run-name: CI / ${{ github.sha }}
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       pre_icon:
@@ -12,8 +14,12 @@ on:
 permissions:
   contents: read
 
+env:
+  KEELMATRIX_NO_TELEMETRY: '1'
+
 jobs:
   validate:
+    if: github.event_name != 'push' || github.event.repository.private == false
     strategy:
       fail-fast: false
       matrix:
@@ -28,8 +34,20 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
-      - name: Verify build, tests, package and clean consumer
+      - name: Select validation mode
+        id: mode
         shell: pwsh
         env:
           PRE_ICON: ${{ inputs.pre_icon }}
-        run: ./build/Validate.ps1 -PreIcon:($env:PRE_ICON -eq 'true')
+        run: |
+          $preIcon = $env:PRE_ICON -eq 'true' -or
+              ($env:GITHUB_EVENT_NAME -ceq 'push' -and !(Test-Path -LiteralPath icon.png))
+          "pre_icon=$($preIcon.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      - name: Verify pre-icon build, tests, package and clean consumer
+        if: steps.mode.outputs.pre_icon == 'true'
+        shell: pwsh
+        run: ./build/Validate.ps1 -PreIcon
+      - name: Verify full build, tests, package and clean consumer
+        if: steps.mode.outputs.pre_icon == 'false'
+        shell: pwsh
+        run: ./build/Validate.ps1

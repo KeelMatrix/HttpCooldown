@@ -7,7 +7,9 @@ waiting callers. Retries and coordination across replicas belong to the applicat
 
 ## Install
 
-Requires .NET 10.
+Release validation targets .NET 10 on Windows, Linux, and macOS. Older .NET
+targets, Native AOT, trimming, and single-file publishing are outside 0.1.0
+qualification.
 
 ```sh
 dotnet add package KeelMatrix.HttpCooldown --version 0.1.0
@@ -22,6 +24,8 @@ handler and share the gate between those handlers. Use asynchronous HTTP methods
 using System.Net;
 using System.Net.Http.Headers;
 using KeelMatrix.HttpCooldown;
+
+Environment.SetEnvironmentVariable("KEELMATRIX_NO_TELEMETRY", "1"); // Synthetic demo only.
 
 var gate = new CooldownGate(new CooldownOptions());
 using var a = new HttpClient(new CooldownHandler(gate) { InnerHandler = new DemoTransport(true) });
@@ -59,17 +63,25 @@ and retries follow that transport's policy. Always dispose returned responses.
   Configure 1–4096 waiters and a positive maximum up to seven days. Only waiting
   requests take a slot. Admissions already granted can still dispatch after a
   new observation. The gate provides no FIFO, rate smoothing, or in-flight limit.
-- On status 429 or 503, the gate reads one Retry-After value. It accepts
-  nonnegative ASCII delta-seconds and HTTP dates. HTTP dates require an accurate
-  host UTC clock. Once recorded, elapsed time is monotonic and a shorter pause
-  cannot move the deadline earlier. Zero records no extension. Other statuses,
-  missing or invalid values, and past dates leave the state intact.
+- On status 429 or 503, the gate reads one Retry-After value from the header
+  representation exposed by .NET. It accepts nonnegative ASCII delta-seconds
+  and all three HTTP-date forms. Date interpretation uses the supplied UTC
+  clock. Recorded deadlines use monotonic time.
 - `GetStatus()` reports Open with zero remaining, Paused with positive remaining,
   or Suspended with null remaining, plus the number of outstanding waiters.
   Direct callers may use `Observe` and `WaitAsync` without an HTTP handler.
 - One admission calls the inner async handler once. The handler returns the
   original response, including HTTP errors, and leaves its content to the caller.
   The gate and handler keep no request identifiers. They copy and read no bodies.
+
+| `Observe` result | Meaning |
+| --- | --- |
+| `Recorded` | A nonnegative duration, or valid Retry-After at or after the current UTC time, on an open or paused gate. Zero and shorter delays leave the deadline as it was. A longer delay pauses the gate or extends its pause. |
+| `Suspended` | A valid delay exceeds the configured maximum, or a valid nonnegative delay finds the gate already suspended. Call `Reset()` to clear the suspension. |
+| `Past` | A negative direct duration or an HTTP date before the current UTC time. The gate stays in its current state. |
+| `IgnoredStatus` | Status other than 429 or 503. The gate stays in its current state. |
+| `MissingHeader` | An eligible status with no Retry-After field. The gate stays in its current state. |
+| `InvalidHeader` | An eligible status with an empty, malformed, or multiple Retry-After value. The gate stays in its current state. |
 
 ## Troubleshooting
 
@@ -86,8 +98,10 @@ still returns the response that caused a suspension.
 
 ## Privacy
 
-When a handler call waits, is admitted, and receives a response, the package
-uses KeelMatrix.Telemetry for best-effort activation and periodic heartbeat.
+When a handler call waits, is admitted, and receives an inner response before
+cancellation at the handler boundary, it uses KeelMatrix.Telemetry for
+best-effort activation and periodic heartbeat. HTTP error responses can qualify.
+Later response observation or caller-side buffering does not change eligibility.
 Gate-only use generates no usage events. Set `KEELMATRIX_NO_TELEMETRY=1` before
 use to opt out. See the [privacy policy](https://github.com/KeelMatrix/HttpCooldown/blob/main/PRIVACY.md).
 

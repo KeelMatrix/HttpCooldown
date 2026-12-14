@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
 
 namespace KeelMatrix.HttpCooldown.Tests;
 
@@ -79,6 +80,7 @@ public sealed class RetryAfterTests
         string date = clock.GetUtcNow().AddSeconds(3).ToString("R", CultureInfo.InvariantCulture);
         using var response = Create(HttpStatusCode.TooManyRequests, " \t" + date + "\t ");
         Assert.Equal(CooldownObservation.Recorded, gate.Observe(response));
+        Assert.Equal(2, clock.UtcReads);
         Task<CooldownWaitResult> waiting = gate.WaitAsync().AsTask();
         clock.UtcOffset = TimeSpan.FromDays(20);
         clock.Advance(TimeSpan.FromSeconds(2));
@@ -87,7 +89,153 @@ public sealed class RetryAfterTests
         clock.UtcOffset = TimeSpan.FromDays(-20);
         clock.Advance(TimeSpan.FromSeconds(1));
         Assert.Equal(TimeSpan.FromSeconds(3), (await waiting.WaitAsync(TimeSpan.FromSeconds(10))).ElapsedWait);
+        Assert.Equal(2, clock.UtcReads);
     }
+
+    [Theory]
+    [InlineData("ddd, dd MMM yyyy HH:mm:ss 'GMT'")]
+    [InlineData("dddd, dd-MMM-yy HH:mm:ss 'GMT'")]
+    [InlineData("ddd MMM  d HH:mm:ss yyyy")]
+    public void AllHttpDateFormsUseTheSuppliedUtcClockAtZeroAndTheCap(string format)
+    {
+        DateTimeOffset target = new(2050, 1, 1, 0, 0, 1, TimeSpan.Zero);
+        TimeSpan cap = TimeSpan.FromSeconds(3);
+        string token = " \t" + target.ToString(format, CultureInfo.InvariantCulture) + "\t ";
+        CultureInfo previous = CultureInfo.CurrentCulture;
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("th-TH");
+        try
+        {
+            foreach (HttpStatusCode status in EligibleStatuses)
+            {
+                foreach (long ticks in new[] { -1, 0, 1, cap.Ticks - 1, cap.Ticks, cap.Ticks + 1 })
+                {
+                    var clock = new TestClock(target.AddTicks(-ticks));
+                    var gate = new CooldownGate(new(maximumCooldown: cap), clock);
+                    using var response = Create(status, token);
+                    CooldownObservation expected = ticks < 0 ? CooldownObservation.Past :
+                        ticks > cap.Ticks ? CooldownObservation.Suspended : CooldownObservation.Recorded;
+                    Assert.Equal(expected, gate.Observe(response));
+                    Assert.Equal(1, clock.UtcReads);
+                    Assert.Equal(ticks > cap.Ticks ? null : TimeSpan.FromTicks(Math.Max(ticks, 0)),
+                        gate.GetStatus().Remaining);
+                }
+            }
+        }
+        finally { CultureInfo.CurrentCulture = previous; }
+    }
+
+    [Theory]
+    [InlineData("2026-12-31T23:59:58Z", "2027-01-01T00:00:01Z", CooldownObservation.Recorded)]
+    [InlineData("2051-12-31T23:59:58Z", "2052-01-01T00:00:01Z", CooldownObservation.Recorded)]
+    [InlineData("2070-12-31T23:59:58Z", "2071-01-01T00:00:01Z", CooldownObservation.Recorded)]
+    [InlineData("2071-12-31T23:59:58Z", "2072-01-01T00:00:01Z", CooldownObservation.Recorded)]
+    [InlineData("2099-12-31T23:59:58Z", "2100-01-01T00:00:01Z", CooldownObservation.Recorded)]
+    [InlineData("2026-01-01T00:00:00.0000001Z", "2076-01-01T00:00:00Z", CooldownObservation.Suspended)]
+    [InlineData("2026-01-01T00:00:00Z", "2076-01-01T00:00:00Z", CooldownObservation.Suspended)]
+    [InlineData("2025-12-31T23:59:59.9999999Z", "1976-01-01T00:00:00Z", CooldownObservation.Past)]
+    [InlineData("2050-02-28T00:00:00Z", "2000-02-29T00:00:00Z", CooldownObservation.Past)]
+    public void Rfc850ResolvesTheCenturyBeforeCheckingTheWeekday(string now, string resolved, CooldownObservation expected)
+    {
+        var clock = new TestClock(DateTimeOffset.Parse(now, CultureInfo.InvariantCulture));
+        var gate = new CooldownGate(new(maximumCooldown: TimeSpan.FromSeconds(3)), clock);
+        using var response = Create(HttpStatusCode.ServiceUnavailable,
+            DateTimeOffset.Parse(resolved, CultureInfo.InvariantCulture)
+                .ToString("dddd, dd-MMM-yy HH:mm:ss 'GMT'", CultureInfo.InvariantCulture));
+        Assert.Equal(expected, gate.Observe(response));
+        Assert.Equal(1, clock.UtcReads);
+        if (expected == CooldownObservation.Recorded)
+            Assert.Equal(TimeSpan.FromSeconds(3), gate.GetStatus().Remaining);
+    }
+
+    [Theory]
+    [InlineData("Thu, 01 Jan 2026 00:00:04 UTC")]
+    [InlineData("Thu, 01 Jan 2026 00:00:04")]
+    [InlineData("Thu, 01 Jan 2026 00:00:04 +0000")]
+    [InlineData("Thu, 01 Jan 2026 00:00:04 gmt")]
+    [InlineData("Thu, 01\tJan 2026 00:00:04 GMT")]
+    [InlineData("Thu,  01 Jan 2026 00:00:04 GMT")]
+    [InlineData("Thu, 01 Jan 2026 00:00:04\r\n GMT")]
+    [InlineData("Thu, 01 Jan 2026 00:00:04 GMT\v")]
+    [InlineData("\u00a0Thu, 01 Jan 2026 00:00:04 GMT")]
+    [InlineData("Thu, 01 Jan 2026 00:00:04 GMT,")]
+    [InlineData("Thu, 01 Jan 2026 00:00:04 GMT junk")]
+    [InlineData("Fri, 01 Jan 2026 00:00:04 GMT")]
+    [InlineData("Thu, 01 Jan 2026 24:00:04 GMT")]
+    [InlineData("Thu, 01 Jan 2026 00:00:60 GMT")]
+    [InlineData("Thursday, 01 Jan-26 00:00:04 GMT")]
+    [InlineData("Thursday, 01-Jan-26 00:00:04 +00:00")]
+    [InlineData("Thursday, 01-Jan-26 00:00:04")]
+    [InlineData("Thu Jan 1 00:00:04 2026")]
+    [InlineData("Thu Jan  1 00:00:04 2026 GMT")]
+    [InlineData("Thu Feb 30 00:00:04 2026")]
+    public async Task MalformedDatesLeaveAllStatesAndAdmissionsIntact(string token)
+    {
+        foreach (HttpStatusCode status in EligibleStatuses)
+        {
+            foreach (CooldownState state in Enum.GetValues<CooldownState>())
+            {
+                var clock = new TestClock();
+                var gate = new CooldownGate(new(1, TimeSpan.FromSeconds(3)), clock);
+                if (state == CooldownState.Paused)
+                    gate.Observe(TimeSpan.FromSeconds(2));
+                else if (state == CooldownState.Suspended)
+                    gate.Observe(TimeSpan.FromSeconds(4));
+
+                CooldownStatus before = gate.GetStatus();
+                using var response = Create(status, token);
+                Assert.Equal(CooldownObservation.InvalidHeader, gate.Observe(response));
+                Assert.Equal(state, gate.GetStatus().State);
+                Assert.Equal(before.Remaining, gate.GetStatus().Remaining);
+                Assert.Equal(0, clock.UtcReads);
+
+                Task<CooldownWaitResult> next = gate.WaitAsync().AsTask();
+                if (state == CooldownState.Suspended)
+                    await Assert.ThrowsAsync<CooldownSuspendedException>(() => next);
+                else if (state == CooldownState.Paused)
+                {
+                    Assert.False(next.IsCompleted);
+                    gate.Reset();
+                    Assert.True((await next.WaitAsync(TimeSpan.FromSeconds(10))).Waited);
+                }
+                else
+                    Assert.False((await next).Waited);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FrameworkDateValuesRemainUsable(bool typed)
+    {
+        var clock = new TestClock();
+        var gate = new CooldownGate(new(), clock);
+        using var response = Create(HttpStatusCode.TooManyRequests,
+            typed ? null : "Thu, 01 Jan 2026 00:00:03 UTC");
+        if (typed)
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(
+                new DateTimeOffset(2026, 1, 1, 0, 0, 3, TimeSpan.Zero));
+        else
+            Assert.NotNull(response.Headers.RetryAfter?.Date);
+
+        Assert.Equal(CooldownObservation.Recorded, gate.Observe(response));
+        Assert.Equal(TimeSpan.FromSeconds(3), gate.GetStatus().Remaining);
+        Assert.Equal(1, clock.UtcReads);
+    }
+
+    [Fact]
+    public void LeapSecondUsesTheEndOfTheUtcDay()
+    {
+        var clock = new TestClock(new DateTimeOffset(2016, 12, 31, 23, 59, 59, TimeSpan.Zero));
+        var gate = new CooldownGate(new(), clock);
+        using var response = Create(HttpStatusCode.ServiceUnavailable, "Sat, 31 Dec 2016 23:59:60 GMT");
+        Assert.Equal(CooldownObservation.Recorded, gate.Observe(response));
+        Assert.Equal(TimeSpan.FromSeconds(1), gate.GetStatus().Remaining);
+        Assert.Equal(1, clock.UtcReads);
+    }
+
+    private static IEnumerable<HttpStatusCode> EligibleStatuses =>
+        [HttpStatusCode.TooManyRequests, HttpStatusCode.ServiceUnavailable];
 
     private static HttpResponseMessage Create(HttpStatusCode status, string? value)
     {

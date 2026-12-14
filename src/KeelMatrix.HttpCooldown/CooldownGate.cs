@@ -100,7 +100,12 @@ public sealed class CooldownGate
 
     /// <summary>Records a duration without moving an existing deadline earlier.</summary>
     /// <param name="delay">A monotonic pause duration. A valid duration over the configured maximum suspends the gate.</param>
-    /// <returns>The observation outcome. A negative duration returns <see cref="CooldownObservation.Past"/>.</returns>
+    /// <returns>
+    /// <see cref="CooldownObservation.Past"/> for a negative duration.
+    /// <see cref="CooldownObservation.Suspended"/> if a nonnegative duration finds the gate suspended
+    /// or exceeds the maximum.
+    /// Otherwise, <see cref="CooldownObservation.Recorded"/>. Zero and shorter durations leave the deadline in place.
+    /// </returns>
     public CooldownObservation Observe(TimeSpan delay)
     {
         if (delay < TimeSpan.Zero)
@@ -135,9 +140,17 @@ public sealed class CooldownGate
 
     /// <summary>Observes a single Retry-After field on HTTP 429 or 503.</summary>
     /// <param name="response">A caller-owned response. Only status and Retry-After are inspected.</param>
-    /// <returns>The observation outcome without response content.</returns>
+    /// <returns>
+    /// <see cref="CooldownObservation.IgnoredStatus"/>, <see cref="CooldownObservation.MissingHeader"/>,
+    /// <see cref="CooldownObservation.InvalidHeader"/>, or <see cref="CooldownObservation.Past"/>
+    /// when the response cannot record a pause. These outcomes leave the gate unchanged, even while suspended.
+    /// A valid nonnegative delay follows the same rules as <see cref="Observe(TimeSpan)"/>.
+    /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="response"/> is null.</exception>
-    /// <remarks>HTTP-date conversion uses the clock's current UTC time. Waiting uses monotonic time.</remarks>
+    /// <remarks>
+    /// Accepts ASCII delta-seconds and all three HTTP-date forms. The gate inspects the header representation
+    /// exposed by .NET. HTTP-date conversion uses the supplied clock's UTC time. Waiting uses monotonic time.
+    /// </remarks>
     public CooldownObservation Observe(HttpResponseMessage response)
     {
         ArgumentNullException.ThrowIfNull(response);
@@ -189,12 +202,17 @@ public sealed class CooldownGate
     {
         const long ticksPerMillisecond = TimeSpan.TicksPerMillisecond;
         long timerTicks = (remaining.Ticks + ticksPerMillisecond - 1) / ticksPerMillisecond * ticksPerMillisecond;
-        using CancellationTokenSource timerCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        Task delay = Task.Delay(TimeSpan.FromTicks(timerTicks), clock, timerCancellation.Token);
-        Task completed = await Task.WhenAny(delay, wake).ConfigureAwait(false);
-        if (completed == delay)
-            await delay.ConfigureAwait(false);
-        else
-            timerCancellation.Cancel();
+        var elapsed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using CancellationTokenRegistration cancellation = cancellationToken.UnsafeRegister(
+            static signal => ((TaskCompletionSource)signal!).TrySetResult(), elapsed);
+
+        ITimer timer = clock.CreateTimer(static signal => ((TaskCompletionSource)signal!).TrySetResult(),
+            elapsed, TimeSpan.FromTicks(timerTicks), Timeout.InfiniteTimeSpan);
+        // Keep the slot until disposal completes, including on expiry. Only then may
+        // a recheck rearm this waiter or release the slot to another waiter.
+        await using (timer.ConfigureAwait(false))
+        {
+            await Task.WhenAny(elapsed.Task, wake).ConfigureAwait(false);
+        }
     }
 }

@@ -20,11 +20,11 @@ The solution contains the library and tests. Validation copies the
 the exact library version from the local artifact. The example is non-packable.
 Set `KEELMATRIX_NO_TELEMETRY=1` for other local runs.
 
-While the repository is private, CI is available by manual dispatch. The same
-workflow runs the local validation entry point on Windows, Linux, and macOS.
-Dispatch with the pre-icon input only for an iconless development commit.
-The release workflow requires a matching version tag on a finalized commit and
-NuGet.org Trusted Publishing configured for `release.yml`. It always uses the
-complete package checks and validates the release documentation before packing.
+Public pushes to `main` validate Windows, Linux, and macOS. An iconless
+development push runs pre-icon checks. Once the root icon is present, the push
+runs the full checks. Manual dispatch takes an explicit pre-icon input for an
+iconless development commit. The release workflow requires successful full
+validation on a push to `main` for the exact tagged commit, finalized release
+documentation, and NuGet.org Trusted Publishing configured for `release.yml`.
 
 Please send vulnerability reports through the [private reporting routes](SECURITY.md).

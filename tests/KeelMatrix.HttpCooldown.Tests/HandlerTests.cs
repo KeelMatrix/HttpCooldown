@@ -198,6 +198,85 @@ public sealed class HandlerTests
         Assert.Equal(1, calls);
     }
 
+    [Theory]
+    [InlineData("returned after cancellation", 0)]
+    [InlineData("transport cancellation", 0)]
+    [InlineData("observing fails", 1)]
+    [InlineData("response suspends", 1)]
+    [InlineData("outer buffering cancels", 1)]
+    public async Task UsageEligibilityIsDecidedAtInnerResponseReceipt(string scenario, int expectedSignals)
+    {
+        var clock = new TestClock { FailUtc = scenario == "observing fails" };
+        var gate = new CooldownGate(new(1), clock);
+        var dispatched = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var inner = new TaskCompletionSourceScope();
+        using var cancellation = new CancellationTokenSource();
+        using var body = new UnreadableContent { FailOnFirstDispose = scenario == "observing fails" };
+        using var buffer = new PendingContent();
+        using var response = scenario switch
+        {
+            "observing fails" => Throttled("Thu, 01 Jan 2026 00:00:10 GMT"),
+            "response suspends" => Throttled("9999999"),
+            _ => new HttpResponseMessage(HttpStatusCode.BadGateway)
+        };
+        response.Content = scenario == "outer buffering cancels" ? buffer : body;
+        using var transport = new Transport((_, token) =>
+        {
+            dispatched.TrySetResult(token);
+            return inner.Response.Task;
+        });
+        int signals = 0;
+        using var handler = new CooldownHandler(gate, () => Interlocked.Increment(ref signals)) { InnerHandler = transport };
+        using HttpMessageInvoker client = scenario == "outer buffering cancels" ?
+            new HttpClient(handler, disposeHandler: false) : new HttpMessageInvoker(handler, disposeHandler: false);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://example.invalid/boundary");
+        gate.Observe(TimeSpan.FromSeconds(1));
+        Task<HttpResponseMessage> pending = client.SendAsync(request, cancellation.Token);
+        Assert.Equal(0, transport.AsyncCalls);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        CancellationToken token = await dispatched.Task.WaitAsync(Timeout);
+        Assert.Equal(0, signals);
+        if (scenario is "returned after cancellation" or "transport cancellation")
+        {
+            cancellation.Cancel();
+            Assert.True(token.IsCancellationRequested);
+        }
+
+        if (scenario == "transport cancellation")
+            inner.Response.SetCanceled(token);
+        else
+            inner.Response.SetResult(response);
+
+        switch (scenario)
+        {
+            case "transport cancellation":
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(Timeout));
+                Assert.Equal(0, body.Disposals);
+                break;
+            case "observing fails":
+                InvalidOperationException error = await Assert.ThrowsAsync<InvalidOperationException>(() => pending.WaitAsync(Timeout));
+                Assert.Equal("Clock unavailable.", error.Message);
+                Assert.Equal(1, body.Disposals);
+                break;
+            case "outer buffering cancels":
+                await buffer.Started.Task.WaitAsync(Timeout);
+                cancellation.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending.WaitAsync(Timeout));
+                Assert.Equal(1, buffer.Disposals);
+                break;
+            default:
+                Assert.Same(response, await pending.WaitAsync(Timeout));
+                Assert.Equal(0, body.Disposals);
+                break;
+        }
+
+        Assert.Equal(1, transport.AsyncCalls);
+        Assert.Equal(expectedSignals, signals);
+        Assert.Equal(0, body.Reads);
+        Assert.Equal(0, clock.LiveTimers);
+        Assert.Equal(scenario == "response suspends" ? CooldownState.Suspended : CooldownState.Open, gate.GetStatus().State);
+    }
+
     private static HttpClient Client(CooldownGate gate, Transport transport) =>
         new(new CooldownHandler(gate) { InnerHandler = transport });
 
@@ -264,5 +343,33 @@ public sealed class HandlerTests
         internal TaskCompletionSource<HttpResponseMessage> Response { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public void Dispose() => Response.TrySetCanceled();
+    }
+
+    private sealed class PendingContent : HttpContent
+    {
+        internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int Disposals { get; private set; }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = -1;
+            return false;
+        }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            throw new InvalidOperationException("Expected cancellable buffering.");
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            Started.TrySetResult();
+            return Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, cancellationToken);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                Disposals++;
+            base.Dispose(disposing);
+        }
     }
 }

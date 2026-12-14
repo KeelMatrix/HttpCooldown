@@ -29,11 +29,16 @@ public sealed class CooldownHandler : DelegatingHandler
     }
 
     /// <summary>Waits for admission, sends once, and returns the caller-owned response after observation.</summary>
+    /// <remarks>
+    /// Usage reporting applies when the call waited and the inner handler returned a response before cancellation
+    /// was observed at response receipt. Later observation or caller-side buffering cannot change that eligibility.
+    /// </remarks>
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         CooldownWaitResult wait = await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         HttpResponseMessage response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        bool eligible = wait.Waited && !cancellationToken.IsCancellationRequested;
         try
         {
             gate.Observe(response);
@@ -52,15 +57,18 @@ public sealed class CooldownHandler : DelegatingHandler
             throw;
         }
 
-        if (wait.Waited)
+        finally
         {
-            try
+            if (eligible)
             {
-                trackUsage();
-            }
-            catch
-            {
-                // Telemetry must preserve the completed HTTP outcome.
+                try
+                {
+                    trackUsage();
+                }
+                catch
+                {
+                    // Telemetry must preserve the HTTP outcome.
+                }
             }
         }
 
