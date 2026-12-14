@@ -112,15 +112,16 @@ $stateAffirmative = "${stateLead}(?:available|live|complete|completed)(?: $calen
 $approvalAffirmative = "${stateLead}$approved(?: $calendarDate)?"
 $predicate = "(?<publicationPending>$publicationPending)|$statePending|(?<publicationAffirmative>$publicationAffirmative)|(?<stateAffirmative>$stateAffirmative)|(?<approvalAffirmative>$approvalAffirmative)"
 $assertion = "^(?:(?<subject>.+?) )??(?<predicate>$predicate)(?: (?:for|of) (?<references>.+))?$"
+$sentenceSeparator = '(?<=[.!?]) |; *'
 $labelSeparator = '\s*[:–—]\s*| - '
 $clauseSeparator = ', *(?:(?:and|or|but|whereas|while) )?| (?:and|or|but|whereas|while) '
 $memberSeparator = ', *(?:(?:and|or) )?| (?:and|or) | */ *'
 $timeDay = "(?:$calendarDate|$englishDate|$weekday|today|tomorrow|yesterday|now)"
 $timeQualifier = "(?:(?:on|as of) $timeDay|until (?:$timeDay|approval)|at (?:noon|midnight|present|this time|the moment)|for now)"
-$timeLead = "(?<lead>^|[.!?;] |$labelSeparator|$clauseSeparator| */ *| (?:for|of) )"
-$timePrefix = "$timeLead(?:(?:$timeQualifier|currently|presently|today),? )+"
-$timeEnd = "(?=$|[.!?;]|$labelSeparator|$clauseSeparator| */ *| (?:for|of|$copula) )"
-$timeTail = "(?:,)?(?: $timeQualifier)+$timeEnd"
+$timeWord = "(?>$timeQualifier|currently|presently|today)"
+$timeBoundary = "^|$labelSeparator|$clauseSeparator| */ *| (?:for|of) "
+$timeSpan = "(?<lead>(?<prefix>$timeBoundary)| )(?<time>$timeWord(?:,? $timeWord)*)(?=$|[.!?,:–—/ ])(?<comma>,?)"
+$timeEnd = "^(?:$|[.!?]|$labelSeparator|$clauseSeparator| */ *| (?:for|of|$copula) )"
 $unqualifiedRelease = "$publicationArticle(?:target )?(?:$nuget )?(?:package|version)"
 $neutralSubjectPattern = "(?:${publicationArticle}(?:status|availability)|$approvalModifiers$approval(?: status)?|$unqualifiedRelease)"
 $memberPattern = @(
@@ -313,27 +314,74 @@ function Test-PublicationClause($Clause, [string]$Version) {
     return $false
 }
 
+function Read-PublicationClauses([string]$Sentence) {
+    $fragments = @($Sentence -split "($clauseSeparator)")
+    $text = $fragments[0]
+    for ($i = 1; $i -le $fragments.Count; $i += 2) {
+        $clause = Read-PublicationClause $text
+        # A completed predicate can still end in a reference list.
+        # Keep collecting members until a following assertion starts.
+        if ($i -lt $fragments.Count -and $fragments[$i] -match "^(?:$memberSeparator)$" -and
+            (!$clause.Complete -or ($clause.OpenReferences -and !(Read-PublicationClause $fragments[$i + 1]).Complete))) {
+            $text += $fragments[$i] + $fragments[$i + 1]
+            continue
+        }
+        $clause
+        if ($i -lt $fragments.Count) { $text = $fragments[$i + 1] }
+    }
+}
+
+function Remove-PublicationTime([string]$Sentence) {
+    $modifiers = [regex]::Matches($Sentence, $timeSpan, 'IgnoreCase')
+    if (!$modifiers.Count) { return $Sentence }
+
+    $text = [Text.StringBuilder]::new()
+    $offset = 0
+    foreach ($modifier in $modifiers) {
+        $null = $text.Append($Sentence, $offset, $modifier.Index - $offset)
+        $offset = $modifier.Index + $modifier.Length
+        $following = $Sentence.Substring($offset)
+        $next = $following.TrimStart()
+        $lead = $modifier.Groups['lead'].Value
+        $comma = $modifier.Groups['comma'].Value
+        $qualifier = $modifier.Groups['time'].Value -match "^$timeQualifier"
+        $inline = $lead -match '^(?: |, *)$'
+        $hasSpace = $following.StartsWith(' ')
+        $hasComma = $comma -or $lead.StartsWith(',')
+
+        # A modifier between parts of one assertion owns its adjoining commas.
+        # A complete left clause can instead precede a new status continuation.
+        $joinsAssertion = $inline -and $qualifier -and (
+            $next -match '^(?:for|of) ' -or
+            ($hasComma -and (
+                $text.ToString() -match ' (?:for|of)$' -or
+                ($next -match "^(?:$copula |(?:$predicate)(?=$|[ .,!?:]))" -and
+                    !(Read-PublicationClauses ($text.ToString()) | Select-Object -Last 1).Complete)
+            ))
+        )
+        if ($joinsAssertion) {
+            if (!$hasSpace) { $null = $text.Append(' ') }
+        } elseif ($modifier.Groups['prefix'].Success -and $next -and ($comma -or $hasSpace)) {
+            # The modifier starts a clause, label value or list member.
+            $boundary = if ($hasSpace) { $lead.TrimEnd() } else { $lead }
+            $null = $text.Append($boundary)
+        } elseif ($inline -and $qualifier -and "$comma$following" -match $timeEnd) {
+            # A trailing qualifier leaves the boundary to its right.
+            $null = $text.Append($comma)
+        } else {
+            $null = $text.Append($modifier.Value)
+        }
+    }
+    return $text.Append($Sentence, $offset, $Sentence.Length - $offset).ToString().Trim()
+}
+
 function Test-PrePublicationText([string[]]$Prose, [string]$Version) {
     if (Test-DevelopmentMarker $Prose) { return $true }
 
     foreach ($block in $Prose) {
-        # Consume bounded time phrases independently of the adjoining reference.
-        # Do this before splitting so commas inside dates stay out of the lists.
-        $untimed = $block -replace $timePrefix, '${lead}' -replace $timeTail, ''
-        foreach ($sentence in ($untimed -split '(?<=[.!?]) |; *')) {
-            $fragments = @($sentence -split "($clauseSeparator)")
-            $text = $fragments[0]
+        foreach ($sentence in ($block -split $sentenceSeparator)) {
             $subject = $null
-            for ($i = 1; $i -le $fragments.Count; $i += 2) {
-                $clause = Read-PublicationClause $text
-                # A completed predicate can still end in a reference list.
-                # Keep collecting members until a following assertion starts.
-                if ($i -lt $fragments.Count -and $fragments[$i] -match "^(?:$memberSeparator)$" -and
-                    (!$clause.Complete -or ($clause.OpenReferences -and !(Read-PublicationClause $fragments[$i + 1]).Complete))) {
-                    $text += $fragments[$i] + $fragments[$i + 1]
-                    continue
-                }
-
+            foreach ($clause in (Read-PublicationClauses (Remove-PublicationTime $sentence))) {
                 if (!$clause.OwnsSubject -and $subject) {
                     $clause.Scopes = $subject.Scopes
                     $clause.Cue = $clause.Cue -or $subject.Cue
@@ -341,7 +389,6 @@ function Test-PrePublicationText([string[]]$Prose, [string]$Version) {
                 }
                 if (Test-PublicationClause $clause $Version) { return $true }
                 $subject = $clause
-                if ($i -lt $fragments.Count) { $text = $fragments[$i + 1] }
             }
         }
     }
@@ -957,6 +1004,53 @@ if ($SelfTest) {
         foreach ($case in $timeBoundaries) {
             Assert-PublicationFixture ($case.Statement -f '') -Valid:$case.Valid
             Assert-PublicationFixture ($case.Statement -f $case.Time) -Valid:$case.Valid
+        }
+
+        # The qualifier's commas must neither open a clause nor hide a real boundary.
+        $modifierCommas = @('', ', as of Tuesday,', ', at noon,', ', as of Tuesday', ' at noon,',
+            ', as of Monday, December 14, 2026,')
+        foreach ($reference in @('HttpCooldown v0.1.0', 'HttpCooldown v0.1.1', 'Other.Package v0.1.0')) {
+            $outsideRelease = $reference -cne 'HttpCooldown v0.1.0'
+            foreach ($time in $modifierCommas) {
+                Assert-PublicationFixture "NuGet approval$time is pending for $reference." -Valid:$outsideRelease
+                Assert-PublicationFixture "NuGet approval is pending$time for $reference." -Valid:$outsideRelease
+            }
+            foreach ($gap in @('', ' ')) {
+                foreach ($prefix in @('', 'as of Tuesday, ')) {
+                    $pending = "${prefix}status remains deferred for $reference"
+                    $published = 'Other.Package v0.1.0 is published'
+                    Assert-PublicationFixture "$published;${gap}$pending." -Valid:$outsideRelease
+                    Assert-PublicationFixture "$pending;${gap}$published." -Valid:$outsideRelease
+                }
+            }
+        }
+
+        $qualifiedClauses = [ordered]@{
+            'NuGet approval{0} remains unclear for HttpCooldown v0.1.0.' = $false
+            'NuGet approval for HttpCooldown v0.1.1: approved{0} for HttpCooldown v0.1.0.' = $false
+            'NuGet approval is granted{0} for HttpCooldown v0.1.0.' = $true
+            'HttpCooldown v0.1.0: Requests{0} remain deferred.' = $true
+            'Publication of Other.Package v0.1.0, {1}HttpCooldown v0.1.0 is pending.' = $false
+            'Publication of Other.Package v0.1.1, {1}v0.1.0 is pending.' = $true
+            'Publication of HttpCooldown v0.1.1, {1}v0.1.0 is pending.' = $false
+            'Publication of HttpCooldown v0.1.0, {1}the unnamed provider, and Other.Package v0.1.1 is published.' = $false
+            'Status: deferred for Other.Package v0.1.1/{1}v0.1.0.' = $true
+            'Status: deferred for HttpCooldown v0.1.1/{1}v0.1.0.' = $false
+            'HttpCooldown v0.1.0 is published, {1}remains deferred.' = $false
+            'Other.Package v0.1.0 is published, {1}remains deferred.' = $true
+            'HttpCooldown v0.1.0 is published, {1}remains deferred for KeelMatrix.Other v0.1.0.' = $true
+            'Other.Package v0.1.0 is published, {1}remains deferred for HttpCooldown v0.1.0.' = $false
+            'Other.Package v0.1.0 is published, {1}HttpCooldown v0.1.0 remains deferred.' = $false
+            'HttpCooldown v0.1.0 remains deferred, {1}Other.Package v0.1.0 is published.' = $false
+            'HttpCooldown v0.1.0 is published, {1}Other.Package v0.1.0 remains deferred.' = $true
+            'HttpCooldown v0.1.0 is published, {1}but remains deferred.' = $false
+            'Other.Package v0.1.0 is published, {1}but remains deferred.' = $true
+            'Other.Package v0.1.0 is published;{1}remains deferred for HttpCooldown v0.1.0.' = $false
+            'Other.Package v0.1.0 is published;{1}remains deferred.' = $true
+        }
+        foreach ($case in $qualifiedClauses.GetEnumerator()) {
+            Assert-PublicationFixture ($case.Key -f '', '') -Valid:$case.Value
+            Assert-PublicationFixture ($case.Key -f ', as of Monday, December 14, 2026,', 'at noon, ') -Valid:$case.Value
         }
 
         foreach ($separator in @(' while ', ', while ', ' whereas ', ', whereas ', ' but ', ', but ')) {

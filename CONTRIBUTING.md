@@ -47,10 +47,12 @@ request status and queue descriptions pass.
 
 Time qualifiers such as `until Tuesday`, `on Tuesday`, `at noon`, and
 `as of Tuesday` can qualify a clause, its status, or a reference. The check
-recognizes these phrases separately at those boundaries. A time phrase
-before or after an explicit reference keeps the same package, version, and
-status as the equivalent statement without the phrase. A comma within a
-recognized date stays part of the date.
+reads the phrase and the commas that set it off together. For example,
+`NuGet approval, as of Tuesday, is pending for HttpCooldown v0.1.0` has
+the same package, version, and status as the statement without
+`, as of Tuesday,`. Commas inside a recognized date belong to the date.
+A separator between clauses or reference list members still separates them
+when either side has a time qualifier.
 
 A bare label identifies a package when it is a current package alias, a
 dotted or hyphenated ID, or a name with both letters and digits or a
@@ -71,7 +73,8 @@ members. `But`, `while`, and `whereas` separate clauses with or without a
 comma. A status-only continuation such as `but remains deferred` inherits
 the preceding subject within the sentence. A continuation with its own
 reference, including one after the status, uses that reference. Sentences,
-semicolons, and rendered block boundaries start fresh.
+semicolons with or without a following space, and rendered block boundaries
+start fresh.
 
 Pending, unresolved, or conflicting evidence for the target blocks validation
 even when another clause reports success. Affirmative NuGet approval wording
