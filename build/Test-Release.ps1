@@ -129,8 +129,9 @@ $neutralSubjectPattern = "(?:${publicationArticle}(?:status|availability)|$appro
 # A reserved time word can be a literal ID only with the Package introducer.
 $implicitPackageName = "(?!$timeAdverb(?: |$))$packageName"
 $literalOwner = "$publicationArticle$explicitPackage(?<id>$packageName)"
+$literalMember = "(?:$publicationArticle$versionSelection of $literalOwner|$literalOwner(?: $versionSelection)?)"
 $referenceOwner = "(?:$explicitPackage$packageName|$implicitPackageName|(?:$explicitPackage|unnamed ).+?)"
-$versionedMember = "^(?:$publicationArticle$versionSelection(?: of (?<owner>.+))?|$publicationArticle(?<owner>$referenceOwner) $versionSelection)$"
+$versionedMember = "^(?:$publicationArticle$versionSelection(?: of (?<owner>.+))?|(?<owner>$publicationArticle$referenceOwner) $versionSelection)$"
 
 function Test-BarePackageName([string]$Name) {
     # A single ordinary word could be a label or a package. Spelled-out
@@ -140,58 +141,83 @@ function Test-BarePackageName([string]$Name) {
     )
 }
 
+function Read-LiteralPublicationMember([string]$Text, [switch]$AllowLabel) {
+    $label = if ($AllowLabel) { "(?: (?<labelTopic>$topic))?(?: status)?" }
+    if ($Text -match "^${literalMember}$label$") {
+        $name = $Matches.id.ToLowerInvariant()
+        if ($name -eq 'keelmatrix.httpcooldown') { $name = 'httpcooldown' }
+        return @{
+            Package = if ($name -eq 'httpcooldown') { 'HttpCooldown' } else { $name }
+            Version = $Matches.number
+            LabelTopic = $Matches.labelTopic
+        }
+    }
+}
+
 function Read-PublicationMember([string]$Text, [bool]$AllowBarePackage) {
+    $literal = Read-LiteralPublicationMember $Text
+    if ($literal) { return $literal }
+
     $version = $null
     $owner = $Text
     if ($Text -match $versionedMember) {
-        # Resolve the owner only after capturing the whole version. A version
-        # with an incomplete owner must not inherit a preceding package.
+        # Keep a complete version even when its explicit owner is incomplete.
         $version = $Matches.number
         $owner = $Matches.owner
         if (!$owner) { return @{ Version = $version } }
     }
 
-    $literal = $owner -match "^$literalOwner$"
-    $name = if ($literal) { $Matches.id } elseif ($owner -match "^$implicitPackageName$") { $owner }
-    if ($name -in @('KeelMatrix.HttpCooldown', 'HttpCooldown') -or
-        (!$literal -and $name -in @('package', 'release'))) {
-        return @{ Package = 'HttpCooldown'; Version = $version }
-    }
-    if ($name -and ($literal -or $version -or $AllowBarePackage -or (Test-BarePackageName $name))) {
-        return @{ Package = $name.ToLowerInvariant(); Version = $version }
+    if ($owner -match "^$publicationArticle(?<id>$implicitPackageName)$") {
+        $name = $Matches.id
+        if ($name -in @('KeelMatrix.HttpCooldown', 'HttpCooldown', 'release') -or $owner -eq 'package') {
+            return @{ Package = 'HttpCooldown'; Version = $version }
+        }
+        if ($name -ne 'package' -and ($version -or $AllowBarePackage -or (Test-BarePackageName $name))) {
+            return @{ Package = $name.ToLowerInvariant(); Version = $version }
+        }
     }
     return @{ Unreadable = $true; Version = $version }
 }
 
 function Read-PublicationScope([string]$Text, [switch]$Reference) {
-    # A literal ID at the end of a reference cannot double as a release topic
-    # or a status label. A standalone topic can still describe publication.
-    $literalReference = $Text -match "\b$versionSelection of $literalOwner$" -or
-        ($Reference -and $Text -match "^$literalOwner$")
-    $group = if ($literalReference) { $Text } else { $Text -replace ' status$', '' }
-    if (!$group -or $group -match "^$neutralSubjectPattern$") { return }
-
-    $hasTopic = !$literalReference -and $group -match "^$publicationArticle$topic$"
-    $isApproval = $hasTopic -and $group -match "^$publicationArticle$approvalTopic$"
-    if ($hasTopic) {
-        return @{ Topic = $hasTopic; Approval = $isApproval; Members = @() }
-    }
-
-    if ($group -match "^$publicationArticle(?<topic>$topic)(?: status)? (?:of|for) (?<group>.+)$" -or
-        (!$literalReference -and $group -match "^(?<group>.+?)(?:'s)? (?<topic>$topic)$")) {
-        $hasTopic = $true
+    $group = $Text
+    $matchedTopic = $labelTopic = $null
+    if ($group -match "^$publicationArticle(?<topic>$topic)(?: status)? (?:of|for) (?<group>.+)$") {
         $matchedTopic, $group = $Matches.topic, $Matches.group
-        $isApproval = $matchedTopic -match "^$approvalTopic$"
-        if ($group -match "^$unqualifiedRelease$") {
-            return @{ Topic = $true; Approval = $isApproval; Members = @() }
-        }
     }
 
     $pieces = @($group -split $memberSeparator)
+    # Bind the final introduced owner and its version before reading an optional
+    # trailing label. In a group only the final member can carry that label.
+    $last = Read-LiteralPublicationMember $pieces[-1] -AllowLabel
+    $standaloneTopic = !$Reference -and !$matchedTopic -and $pieces.Count -eq 1 -and
+        !$last.Version -and $group -match "^$publicationArticle$topic(?: status)?$"
+    if ($last -and !$standaloneTopic) {
+        $labelTopic = $last.LabelTopic
+    } else {
+        $last = $null
+        $group = $group -replace ' status$', ''
+        if (!$matchedTopic -and $group -match "^$publicationArticle(?<topic>$topic)$") {
+            return @{ Topic = $true; Approval = $Matches.topic -match "^$approvalTopic$"; Members = @() }
+        }
+        if (!$matchedTopic -and (!$group -or $group -match "^$neutralSubjectPattern$")) { return }
+        if (!$matchedTopic -and $group -match "^(?<group>.+?)(?:'s)? (?<topic>$topic)$") {
+            $matchedTopic, $group = $Matches.topic, $Matches.group
+        }
+        if ($matchedTopic -and $group -match "^$unqualifiedRelease$") {
+            return @{ Topic = $true; Approval = $matchedTopic -match "^$approvalTopic$"; Members = @() }
+        }
+        $pieces = @($group -split $memberSeparator)
+    }
+
+    $hasTopic = [bool]($matchedTopic -or $labelTopic)
+    $isApproval = ($matchedTopic -match "^$approvalTopic$") -or ($labelTopic -match "^$approvalTopic$")
     # A generic label or subject cannot name a package by looking like one word.
-    # A publication group or a qualified ID can identify a bare package name.
     $allowBarePackage = $hasTopic -or ($pieces.Count -gt 1 -and $group -match "\b(?:HttpCooldown|$versionToken)\b")
-    $members = @(foreach ($piece in $pieces) { Read-PublicationMember $piece $allowBarePackage })
+    $members = @(for ($i = 0; $i -lt $pieces.Count; $i++) {
+        if ($last -and $i -eq $pieces.Count - 1) { $last }
+        else { Read-PublicationMember $pieces[$i] $allowBarePackage }
+    })
     if ($hasTopic -or ($members | Where-Object { $_.Version -or !$_.Unreadable })) {
         return @{ Topic = $hasTopic; Approval = $isApproval; Members = $members }
     }
@@ -1228,6 +1254,50 @@ if ($SelfTest) {
                 }
             }
         }
+        # The same complete owner must survive articles, labels and time modifiers.
+        foreach ($id in @('Acme.CooldownTools', 'Acme-CooldownTools', 'HttpCooldown')) {
+            foreach ($article in @('', 'the ')) {
+                foreach ($introducer in @('', 'Package ')) {
+                    foreach ($time in @('', 'presently ')) {
+                        $owner = $article + $introducer + $id
+                        $valid = $id -ne 'HttpCooldown'
+                        Assert-PublicationFixture "NuGet approval is pending for v0.1.0 of $time$owner." -Valid:$valid
+                        Assert-PublicationFixture "NuGet approval is pending for $time$owner v0.1.0." -Valid:$valid
+                    }
+                }
+            }
+        }
+
+        foreach ($id in @('Release', 'Publication', 'Package', 'Today', 'Status', 'HttpCooldown')) {
+            foreach ($caption in @('', ' status')) {
+                foreach ($time in @('', ' at noon')) {
+                    $reference = "v0.1.0 of Package $id$time$caption"
+                    $valid = $id -ne 'HttpCooldown'
+                    Assert-PublicationFixture "${reference}: NuGet approval is pending." -Valid:$valid
+                    Assert-PublicationFixture "NuGet approval is pending: $reference." -Valid:$valid
+                    Assert-PublicationFixture "HttpCooldown v0.1.1 and ${reference}: NuGet approval is pending." -Valid:$valid
+                }
+            }
+        }
+
+        foreach ($number in @('0.1.0', '0.1.1', '0.1.0.1', '0.1.0-preview.1', '0.1.0+build.1')) {
+            foreach ($time in @('', 'presently, ')) {
+                $reference = "v$number of $time"
+                $valid = $number -ne '0.1.0'
+                Assert-PublicationFixture "NuGet approval is pending for ${reference}the package." -Valid:$valid
+                Assert-PublicationFixture "NuGet approval is pending for Other.Package v0.1.1/${reference}the package to be confirmed." -Valid:$valid
+                Assert-PublicationFixture "Publication status for ${reference}the HttpCooldown: pending." -Valid:$valid
+            }
+        }
+        Assert-PublicationFixture 'v0.1.0 of Package Release publication status: pending.' -Valid
+        Assert-PublicationFixture 'v0.1.0 of Package Package release status: pending.' -Valid
+        Assert-PublicationFixture 'Publication of HttpCooldown v0.1.1, v0.1.0 of the Acme-CooldownTools status: pending.' -Valid
+        Assert-PublicationFixture 'Publication status for v0.1.0 of Package Publication: pending.' -Valid
+        Assert-PublicationFixture 'Package publication status: pending.'
+        Assert-PublicationFixture 'NuGet approval is pending: v0.1.0 of the package to be confirmed status.'
+        Assert-PublicationFixture 'NuGet approval is pending: v0.1.0 of the Package Status.' -Valid
+        Assert-PublicationFixture 'NuGet approval is pending: v0.1.0 of Package Release and HttpCooldown v0.1.0.'
+
         Assert-PublicationFixture 'NuGet approval is pending for Package Package today v0.1.0.' -Valid
         Assert-PublicationFixture 'NuGet approval is pending for v0.1.0 of the package, while approval is granted for HttpCooldown v0.1.0.'
         Assert-PublicationFixture 'NuGet approval is granted for HttpCooldown v0.1.0, while approval is pending for v0.1.0 of Package Release.' -Valid

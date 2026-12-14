@@ -65,10 +65,14 @@ publication`.
 A bare label identifies a package when it is a current package alias, a
 dotted or hyphenated ID, or a name with both letters and digits or a
 lowercase-to-uppercase transition. Generic labels such as `Note` and
-`Update` supply no owner. In a package reference, `Package <id>` names that
-ID literally. `Package Release`, `Package Package`, and `Package Today` refer
-to other packages. `Package HttpCooldown` and `Package KeelMatrix.HttpCooldown`
-refer to this package.
+`Update` supply no owner. A reference can include an article before the owner,
+as in `v0.1.0 of the Acme.CooldownTools` or `v0.1.0 of the Package Release`.
+In a package reference, `Package <id>` names that ID literally. For example,
+`v0.1.0 of Package Release status: pending` refers to the `Release` package.
+The owner stays the same on either side of a label or in a list.
+`Package HttpCooldown` and `Package KeelMatrix.HttpCooldown` name this package.
+A standalone topic such as `Package publication status` can describe publication
+without naming an owner.
 
 Version groups accept commas, `and`, `or`, and slashes with or without spaces.
 Use bare versions or introduce them with `version` or `versions`. A bare
