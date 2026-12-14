@@ -33,15 +33,21 @@ paragraph, an empty `## [Unreleased]` section, and one
 `## [0.1.0] - YYYY-MM-DD` section. Put substantive Markdown bullets under
 `### Added`. The bracketed section labels may use untitled Markdown reference
 links. Comments, literal code blocks, and unused reference definitions do
-not count as release prose. CHANGELOG.md records the release state. Keep
-the purpose, notes, and both READMEs free of pending publication claims
-about the package version being released. Before it prepares package output,
-validation reads each rendered statement as a whole, including direct,
-labelled, and time-qualified wording. It binds complete versions to their
-package names, including versions that inherit the preceding name in a list.
-It rejects supported pending, deferred, unavailable, or unclear claims about
-the target and conflicting label and value references that include it. Review
-all finalized wording on the exact release commit. The workflow receives the
-version after archive inspection and the isolated consumer check.
+not count as release prose. `CHANGELOG.md` records the release state. Keep
+the purpose, notes, and both READMEs free of pending publication claims about
+the package version being released.
+
+Before creating package output, the guard reads rendered statements with
+optional labels and time prefixes. Publication topics and supported predicates,
+such as pending NuGet approval, supply publication context. Ordinary queue
+descriptions pass. A version list can use bare versions, `version`, or
+`versions`. A bare member inherits the preceding package. An unreadable
+member interrupts inheritance, while any already resolved references still
+count. The guard compares entire version tokens, including suffixes.
+
+Within this contract, pending or ambiguous publication statements and conflicting
+label and value references that involve the target fail validation. Review all
+finalized wording on the exact release commit. The workflow receives the version
+after archive inspection and the isolated consumer check.
 
 Please send vulnerability reports through the [private reporting routes](SECURITY.md).
