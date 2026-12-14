@@ -122,6 +122,7 @@ $timeAdverb = '(?:currently|presently|today)'
 $timeWord = "(?>$timeQualifier|$timeAdverb)"
 $wordStart = '(?<![\w.+-])'
 $wordEnd = '(?=$|[ !?,:–—/]|\.(?![\w]))'
+$completeVersion = "$($wordStart)v?$versionToken$wordEnd"
 $explicitPackage = 'package '
 $timeSpan = "(?<literalName>$wordStart$explicitPackage(?:package|$timeAdverb)$wordEnd)|(?<before>,? *)$wordStart$timeWord(?:,? $timeWord)*$wordEnd(?<after>,? *)"
 $unqualifiedRelease = "$publicationArticle(?:target )?(?:$nuget )?(?:package|version)"
@@ -227,7 +228,8 @@ function Read-PublicationClause([string]$Text) {
     $parts = @($Text -split $labelSeparator)
     $scopes = [Collections.Generic.List[hashtable]]::new()
     $statuses = [Collections.Generic.List[string]]::new()
-    $cue = $approvalContext = $ownsSubject = $complete = $openReferences = $false
+    $cue = $approvalContext = $ownsSubject = $complete = $openReferences = $recognized = $false
+    $predicateStart = $predicateEnd = $null
 
     foreach ($part in $parts) {
         $text = ($part -replace '[.!?]+$', '').Trim()
@@ -239,6 +241,8 @@ function Read-PublicationClause([string]$Text) {
             $match = $Matches
             $subject = $match.subject
             $references = $match.references
+            $predicateStart = if ($subject) { $subject.Length + 1 } else { 0 }
+            $predicateEnd = $predicateStart + $match.predicate.Length
             $publicationPredicate = [bool]($match.publicationPending -or $match.publicationAffirmative)
             $isApprovalPredicate = $publicationPredicate -and $match.predicate -match "\b$nuget $approval\b"
             $state = if ($match.approvalAffirmative) { 'Approved' }
@@ -254,6 +258,12 @@ function Read-PublicationClause([string]$Text) {
         $releaseAssertion = $scope -or $neutralSubject -or $publicationPredicate
         $qualification = if ($references -and $releaseAssertion) { Read-PublicationScope $references -Reference }
 
+        # A catch-all owner with no parsed version supplies no evidence for
+        # continuing across a comma.
+        $recognized = $recognized -or (
+            ($scope -or $state) -and ($neutralSubject -or $scope) -and
+            !(@($scope.Members) + @($qualification.Members) | Where-Object { $_.Unreadable -and !$_.Version })
+        )
         if ($scope) { $scopes.Add($scope) }
         if ($qualification) { $scopes.Add($qualification) }
         $approvalContext = $approvalContext -or $scope.Approval -or $qualification.Approval -or
@@ -284,6 +294,9 @@ function Read-PublicationClause([string]$Text) {
         OwnsSubject = $ownsSubject
         Complete = $complete
         OpenReferences = $openReferences
+        Recognized = $recognized
+        PredicateStart = $predicateStart
+        PredicateEnd = $predicateEnd
     }
 }
 
@@ -358,6 +371,7 @@ function Test-PublicationClause($Clause, [string]$Version) {
 }
 
 function Read-PublicationClauses([string]$Sentence) {
+    $Sentence = Resolve-PublicationCommas $Sentence
     $fragments = @($Sentence -split "($clauseSeparator)")
     $text = $fragments[0]
     for ($i = 1; $i -le $fragments.Count; $i += 2) {
@@ -374,32 +388,49 @@ function Read-PublicationClauses([string]$Sentence) {
     }
 }
 
-function Test-PublicationJoin([string[]]$Parts) {
-    $prefix = ($Parts[0..($Parts.Count - 2)] -join ' ').TrimStart()
-    $text = ("$prefix $($Parts[-1])").TrimEnd() -replace '[.!?]+$', ''
-    # A fixed list separator can leave just a reference member in this fragment.
-    if ((Read-PublicationMember $text).Version) { return $true }
+function Test-ContinuousPublicationPart([string]$Text, [hashtable[]]$Parts) {
+    $reading = Read-PublicationClause $Text
+    if (!$reading.Recognized) { return $false }
 
-    $match = [regex]::Match($text, $assertion, 'IgnoreCase')
-    if (!$match.Success) { return $false }
+    $members = @($reading.Scopes | ForEach-Object Members)
+    $versions = @($members | Where-Object Version)
+    # Each member consumes at most one full version. A loose owner can keep
+    # its own version but cannot consume the version of a neighboring member.
+    if ($versions.Count -ne [regex]::Matches($Text, $completeVersion, 'IgnoreCase').Count) { return $false }
 
-    $subject = $match.Groups['subject'].Value
-    $references = $match.Groups['references']
-    if ($subject -and $subject -notmatch "^$neutralSubjectPattern$") {
-        $scope = Read-PublicationScope $subject
-        if (!$scope -or ($scope.Members | Where-Object { $_.Unreadable -and !$_.Version })) { return $false }
-    }
-    # A join before the reference group belongs to the assertion form even when
-    # the group starts with an unreadable member. Inside the group, a join must
-    # preserve the reference form so real list commas can reach the scope parser.
-    if ($references.Success -and $prefix.Length -ge $references.Index) {
-        $scope = Read-PublicationScope $references.Value -Reference
-        if (!$scope -or ($scope.Members | Where-Object { $_.Unreadable -and !$_.Version })) { return $false }
+    # A predicate ending such as "available on NuGet.org" can be part of
+    # "will not be available on NuGet.org". It has no independent subject.
+    $independent = @($Parts[0]) + @($Parts[1..($Parts.Count - 1)] | Where-Object OwnsSubject)
+    $states = @($independent | Where-Object Recognized | ForEach-Object Statuses | Where-Object { $_ -ne 'Unknown' })
+    if ($states.Count -gt 1 -or ($states.Count -and $states[0] -notin $reading.Statuses)) { return $false }
+
+    $position = 0
+    $originalMembers = @(foreach ($part in $Parts) {
+        $end = $position + $part.Text.Length
+        $inPredicate = $reading.PredicateEnd -and $position -ge $reading.PredicateStart -and $end -le $reading.PredicateEnd
+        $position = $end + 1
+        # A name inside the recognized predicate can be a venue, not an owner.
+        if ($inPredicate) { continue }
+        $original = @($part.Scopes | ForEach-Object Members | Where-Object { $_.Package -or $_.Version })
+        if (!$original.Count -and $reading.OpenReferences -and $part.LiteralMember) {
+            $part.LiteralMember
+        } else {
+            $original
+        }
+    })
+    if ($originalMembers.Count -gt $members.Count) { return $false }
+    foreach ($member in $originalMembers) {
+        $preserved = $members | Where-Object {
+            (!$member.Package -or $_.Package -ceq $member.Package) -and
+            (!$member.Version -or $_.Version -ceq $member.Version) -and
+            (!$member.Unreadable -or $_.Unreadable)
+        }
+        if (!$preserved) { return $false }
     }
     return $true
 }
 
-function Remove-PublicationTime([string]$Sentence) {
+function Resolve-PublicationCommas([string]$Sentence) {
     # Represent the commas around a time span as one possible separator. Commas
     # within the time span (including a date) never become separators.
     $timeComma = [string][char]31
@@ -419,18 +450,25 @@ function Remove-PublicationTime([string]$Sentence) {
     }, 'IgnoreCase').Trim()
     if (!$text.Contains($timeComma)) { return $text }
 
-    # The fixed separators fence off the possible commas. A comma disappears
-    # only inside a complete assertion or versioned reference. Otherwise it
-    # remains available to the clause parser as a clause or list separator.
+    # Resolve marked commas within each fixed span. The clause and scope
+    # readers only see the resulting punctuation and use it for attribution.
     $fragments = @($text -split "($labelSeparator|$clauseSeparator| */ *)")
     for ($i = 0; $i -lt $fragments.Count; $i += 2) {
         $parts = @($fragments[$i] -split " *$timeComma *")
         if ($parts.Count -eq 1) { continue }
+        $parts = @($parts | Where-Object { $_ })
+        $readings = @(foreach ($part in $parts) {
+            $reading = Read-PublicationClause $part
+            $reading.Text = $part -replace '[.!?]+$', ''
+            $reading.LiteralMember = Read-LiteralPublicationMember ($part -replace '[.!?]+$', '') -AllowLabel
+            $reading
+        })
 
         $groups = [Collections.Generic.List[string]]::new()
         for ($start = 0; $start -lt $parts.Count; $start = $end + 1) {
             for ($end = $parts.Count - 1; $end -gt $start; $end--) {
-                if (Test-PublicationJoin $parts[$start..$end]) { break }
+                $candidate = $parts[$start..$end] -join ' '
+                if (Test-ContinuousPublicationPart $candidate $readings[$start..$end]) { break }
             }
             $groups.Add(($parts[$start..$end] -join ' '))
         }
@@ -445,7 +483,7 @@ function Test-PrePublicationText([string[]]$Prose, [string]$Version) {
     foreach ($block in $Prose) {
         foreach ($sentence in ($block -split $sentenceSeparator)) {
             $subject = $null
-            foreach ($clause in (Read-PublicationClauses (Remove-PublicationTime $sentence))) {
+            foreach ($clause in (Read-PublicationClauses $sentence)) {
                 if (!$clause.OwnsSubject -and $subject) {
                     $clause.Scopes = $subject.Scopes
                     $clause.Cue = $clause.Cue -or $subject.Cue
@@ -1265,6 +1303,41 @@ if ($SelfTest) {
                         Assert-PublicationFixture "NuGet approval is pending for $time$owner v0.1.0." -Valid:$valid
                     }
                 }
+            }
+        }
+
+        # A time qualifier must leave the membership and ownership of a comma list intact.
+        $commaCases = @(
+            @{ Left = 'Package HttpCooldown v0.1.0'; Right = 'v0.1.1'; Valid = $false }
+            @{ Left = 'v0.1.0 of HttpCooldown'; Right = 'v0.1.1'; Valid = $false }
+            @{ Left = 'Package KeelMatrix.HttpCooldown v0.1.1'; Right = 'v0.1.0'; Valid = $false }
+            @{ Left = 'v0.1.1 of HttpCooldown'; Right = 'v0.1.0'; Valid = $false }
+            @{ Left = 'the package to be confirmed v0.1.0'; Right = 'v0.1.1'; Valid = $false }
+            @{ Left = 'v0.1.0 of the package to be confirmed'; Right = 'v0.1.1'; Valid = $false }
+            @{ Left = 'the package to be confirmed v0.1.1'; Right = 'v0.1.0'; Valid = $false }
+            @{ Left = 'v0.1.1 of the package to be confirmed'; Right = 'v0.1.0'; Valid = $false }
+            @{ Left = 'HttpCooldown v0.1.0'; Right = 'the unnamed provider'; Valid = $false }
+            @{ Left = 'v0.1.0 of HttpCooldown'; Right = 'v0.1.1 of the package to be confirmed'; Valid = $false }
+            @{ Left = 'Package Status v0.1.0'; Right = 'v0.1.1'; Valid = $true }
+            @{ Left = 'v0.1.0 of Package Acme.Other'; Right = 'v0.1.1'; Valid = $true }
+            @{ Left = 'Package Status v0.1.1'; Right = 'v0.1.0'; Valid = $true }
+            @{ Left = 'v0.1.1 of Acme.Other'; Right = 'v0.1.0'; Valid = $true }
+            @{ Left = 'Package Status v0.1.0'; Right = 'HttpCooldown v0.1.1'; Valid = $true }
+            @{ Left = 'v0.1.1 of HttpCooldown'; Right = 'v0.1.0 of Package Status'; Valid = $true }
+            @{ Left = 'Acme.Other v0.1.1'; Right = 'Package HttpCooldown v0.1.0'; Valid = $false }
+            @{ Left = 'v0.1.0 of HttpCooldown'; Right = 'v0.1.1 of Acme.Other'; Valid = $false }
+            @{ Left = 'HttpCooldown v0.1.0'; Right = 'v0.1.1 and v0.1.2'; Valid = $false }
+            @{ Left = 'Package Status v0.1.1'; Right = 'Package Status v0.1.0'; Valid = $true }
+            @{ Left = 'v0.1.1 of the package to be confirmed'; Right = 'Package Release, v0.1.0'; Valid = $true }
+            @{ Left = 'v0.1.1 of the package to be confirmed, Package HttpCooldown'; Right = 'v0.1.0'; Valid = $false }
+            @{ Left = 'HttpCooldown v0.1.0.1'; Right = 'v0.1.0-preview.1'; Valid = $true }
+            @{ Left = 'v0.1.0+build.1 of HttpCooldown'; Right = 'v0.1.0.1'; Valid = $true }
+            @{ Left = 'the package to be confirmed v0.1.0-preview.1'; Right = 'v0.1.0+build.1'; Valid = $true }
+        )
+        foreach ($case in $commaCases) {
+            foreach ($separator in @(', ', ', presently ', ' presently, ', ', at noon ', ' at noon, ',
+                    ', as of Monday, December 14, 2026, ')) {
+                Assert-PublicationFixture "NuGet approval is pending for $($case.Left)$separator$($case.Right)." -Valid:$case.Valid
             }
         }
 

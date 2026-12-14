@@ -53,8 +53,13 @@ a predicate such as `has been deferred`, or precede the venue or a
 `for`/`of` reference. The statement
 `NuGet approval is pending, presently, for HttpCooldown v0.1.1` still refers
 to v0.1.1. Commas inside a recognized date belong to the date. The check
-keeps a comma when it separates clauses or list members and drops commas
-used to set off an inline modifier.
+keeps a comma when it separates clauses or list members. It drops an inline
+modifier's comma only when the surrounding text forms a single grammatical
+part and preserves the complete versions, package owners, and release status.
+For example, `Package HttpCooldown v0.1.1 at noon, v0.1.0` and
+`v0.1.1 of HttpCooldown, at noon v0.1.0` both refer to two HttpCooldown
+versions. In `Package Status v0.1.1, presently v0.1.0`, the second member
+inherits the literal ID `Status`.
 
 Directly before a bare version, a time adverb keeps the same package and
 release status as the statement without it. The phrase `HttpCooldown v0.1.1
@@ -82,8 +87,10 @@ group, a bare version inherits the preceding package until a member names
 another package or cannot be read. A version with an incomplete explicit
 owner stays unresolved, even when another member names the package.
 For instance, `v0.1.0 of the package to be confirmed` keeps the exact version
-`0.1.0` and has an unresolved owner. The check compares the complete version
-token in both reference orders, including prerelease and build suffixes.
+`0.1.0` and has an unresolved owner even when a timed sibling follows.
+An incomplete sibling leaves previously recognized references intact.
+The check compares the complete version token in both reference orders,
+including prerelease and build suffixes.
 
 Commas, `and`, and `or` can separate assertions or join reference list
 members. `But`, `while`, and `whereas` separate clauses with or without a
