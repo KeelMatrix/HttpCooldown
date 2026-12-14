@@ -118,16 +118,23 @@ $clauseSeparator = ', *(?:(?:and|or|but|whereas|while) )?| (?:and|or|but|whereas
 $memberSeparator = ', *(?:(?:and|or) )?| (?:and|or) | */ *'
 $timeDay = "(?:$calendarDate|$englishDate|$weekday|today|tomorrow|yesterday|now)"
 $timeQualifier = "(?:(?:on|as of) $timeDay|until (?:$timeDay|approval)|at (?:noon|midnight|present|this time|the moment)|for now)"
-$timeWord = "(?>$timeQualifier|(?:currently|presently|today)(?! (?:versions? )?v?$versionToken))"
-$timeSpan = "(?<before>,? *)(?<![\w.+-])$timeWord(?:,? $timeWord)*(?=$|[ !?,:–—/]|\.(?![\w]))(?<after>,? *)"
+$timeAdverb = '(?:currently|presently|today)'
+$timeWord = "(?>$timeQualifier|$timeAdverb)"
+$wordStart = '(?<![\w.+-])'
+$wordEnd = '(?=$|[ !?,:–—/]|\.(?![\w]))'
+$explicitPackage = 'package '
+$timeSpan = "(?<literalName>$wordStart$explicitPackage$timeAdverb$wordEnd)|(?<before>,? *)$wordStart$timeWord(?:,? $timeWord)*$wordEnd(?<after>,? *)"
 $unqualifiedRelease = "$publicationArticle(?:target )?(?:$nuget )?(?:package|version)"
 $neutralSubjectPattern = "(?:${publicationArticle}(?:status|availability)|$approvalModifiers$approval(?: status)?|$unqualifiedRelease)"
+# A reserved time word can be a literal ID only with the Package introducer.
+$implicitPackageName = "(?!$timeAdverb(?: |$))$packageName"
+$namedPackage = "(?:$explicitPackage(?<namedPackage>$packageName)|(?<namedPackage>$implicitPackageName))"
 $memberPattern = @(
-    "$publicationArticle$versionSelection of (?:package )?(?<package>$packageName)"
+    "$publicationArticle$versionSelection of $namedPackage"
     "$publicationArticle$versionSelection"
-    "$publicationArticle(?:package )?(?<package>$packageName) $versionSelection"
-    "$publicationArticle(?:package )(?<package>$packageName)"
-    "(?<package>$packageName)"
+    "$publicationArticle$namedPackage $versionSelection"
+    "$publicationArticle$explicitPackage(?<namedPackage>$packageName)"
+    "(?<barePackage>$implicitPackageName)"
 ) -join '|'
 
 function Test-BarePackageName([string]$Name) {
@@ -160,16 +167,17 @@ function Read-PublicationScope([string]$Text) {
 
     $pieces = @($group -split $memberSeparator)
     # A generic label or subject cannot name a package by looking like one word.
-    # A reference group, package introducer, version or qualified ID can do so.
+    # A publication group or a qualified ID can identify a bare package name.
     $allowBarePackage = $hasTopic -or ($pieces.Count -gt 1 -and $group -match "\b(?:HttpCooldown|$versionToken)\b")
     $members = @(foreach ($piece in $pieces) {
         if ($piece -match "^(?:$memberPattern)$") {
-            $owner, $number = $Matches.package, $Matches.number
+            $owner = $Matches.namedPackage ?? $Matches.barePackage
+            $number = $Matches.number
             if ($owner -in @('KeelMatrix.HttpCooldown', 'HttpCooldown', 'package', 'release')) {
                 @{ Package = 'HttpCooldown'; Version = $number }
             } elseif (!$owner -and $number) {
                 @{ Version = $number }
-            } elseif ($number -or $allowBarePackage -or (Test-BarePackageName $owner) -or $piece -match "^${publicationArticle}package ") {
+            } elseif ($Matches.namedPackage -or $allowBarePackage -or (Test-BarePackageName $owner)) {
                 @{ Package = $owner.ToLowerInvariant(); Version = $number }
             } else {
                 @{ Unreadable = $true }
@@ -289,7 +297,7 @@ function Test-PublicationClause($Clause, [string]$Version) {
     $target = @($references | Where-Object Package -CEQ 'HttpCooldown')
     $versions = @($target | Where-Object Version | ForEach-Object Version)
     $applies = $Version -cin $unbound -or $Version -cin $versions -or
-        (!$versions.Count -and ($target.Count -gt 0 -or !$references.Count))
+        (!$versions.Count -and ($target.Count -gt 0 -or (!$references.Count -and !$unbound.Count)))
     if (!$applies) { return $false }
     if ($Clause.Statuses -contains 'Pending' -or $Clause.Statuses -contains 'Unknown' -or
         ($Clause.Statuses -contains 'Approved' -and !$Clause.Approval) -or ($scopes | Where-Object Partial)) {
@@ -329,9 +337,12 @@ function Read-PublicationClauses([string]$Sentence) {
     }
 }
 
-function Test-PublicationAssertionForm([string[]]$Parts) {
+function Test-PublicationJoin([string[]]$Parts) {
     $prefix = ($Parts[0..($Parts.Count - 2)] -join ' ').TrimStart()
     $text = ("$prefix $($Parts[-1])").TrimEnd() -replace '[.!?]+$', ''
+    # A fixed list separator can leave just a reference member in this fragment.
+    if ($text -match "^(?:$memberPattern)$" -and $Matches.number) { return $true }
+
     $match = [regex]::Match($text, $assertion, 'IgnoreCase')
     if (!$match.Success) { return $false }
 
@@ -357,6 +368,7 @@ function Remove-PublicationTime([string]$Sentence) {
     $timeComma = [string][char]31
     $text = [regex]::Replace($Sentence, $timeSpan, {
         param($span)
+        if ($span.Groups['literalName'].Success) { return $span.Value }
         if (!$span.Groups['before'].Value.Contains(',') -and !$span.Groups['after'].Value.Contains(',')) {
             return ' '
         }
@@ -371,7 +383,7 @@ function Remove-PublicationTime([string]$Sentence) {
     if (!$text.Contains($timeComma)) { return $text }
 
     # The fixed separators fence off the possible commas. A comma disappears
-    # only inside a complete subject/predicate/reference form. Otherwise it
+    # only inside a complete assertion or versioned reference. Otherwise it
     # remains available to the clause parser as a clause or list separator.
     $fragments = @($text -split "($labelSeparator|$clauseSeparator| */ *)")
     for ($i = 0; $i -lt $fragments.Count; $i += 2) {
@@ -381,7 +393,7 @@ function Remove-PublicationTime([string]$Sentence) {
         $groups = [Collections.Generic.List[string]]::new()
         for ($start = 0; $start -lt $parts.Count; $start = $end + 1) {
             for ($end = $parts.Count - 1; $end -gt $start; $end--) {
-                if (Test-PublicationAssertionForm $parts[$start..$end]) { break }
+                if (Test-PublicationJoin $parts[$start..$end]) { break }
             }
             $groups.Add(($parts[$start..$end] -join ' '))
         }
@@ -1098,7 +1110,7 @@ if ($SelfTest) {
         }
 
         $combinedCases = [ordered]@{
-            'NuGet approval is pending{0} for Today v0.1.0.' = $true
+            'NuGet approval is pending{0} for Package Today v0.1.0.' = $true
             'NuGet approval is pending{0} for Other.Today v0.1.0.' = $true
             'NuGet approval is pending{0} for the unnamed provider and Other.Package v0.1.0.' = $true
             'NuGet approval is pending{0} for the unnamed provider and HttpCooldown v0.1.1.' = $true
@@ -1135,6 +1147,36 @@ if ($SelfTest) {
                 $prefix = if ($time) { "$time, " } else { '' }
                 Assert-PublicationFixture ($case.Key -f $inline, $prefix) -Valid:$case.Value
             }
+        }
+
+        $bareVersionCases = [ordered]@{
+            '{0}0.1.0 is pending publication.' = $false
+            '{0}version 0.1.0 is pending publication.' = $false
+            'Other.Package v0.1.0 is published;{0}v0.1.0 is pending publication.' = $false
+            'NuGet approval is pending for HttpCooldown v0.1.1 and {0}v0.1.0.' = $false
+            'NuGet approval is pending for HttpCooldown v0.1.1, {0}version 0.1.0.' = $false
+            'NuGet approval is pending for HttpCooldown v0.1.1 and versions {0}v0.1.0.' = $false
+            'NuGet approval is pending for HttpCooldown v0.1.1/{0}v0.1.0.' = $false
+            'NuGet approval is pending for HttpCooldown v0.1.1/version {0}0.1.0.' = $false
+            'NuGet approval is pending for HttpCooldown v0.1.1, the unnamed provider, and {0}v0.1.0.' = $false
+            'NuGet approval is granted for the unnamed provider and {0}v0.1.0.' = $false
+            '{0}versions 0.1.1 is pending publication.' = $true
+            'NuGet approval is pending for HttpCooldown v0.1.1 and {0}v0.1.0-preview.1.' = $true
+            'NuGet approval is pending for Other.Package v0.1.1, {0}versions v0.1.0.' = $true
+            'NuGet approval is pending for Other.Package v0.1.1 and versions {0}v0.1.0.' = $true
+            'NuGet approval is pending for Package Today v0.1.1/{0}v0.1.0.' = $true
+            'NuGet approval is granted for the unnamed provider and {0}v0.1.1.' = $true
+            'NuGet approval is granted for {0}v0.1.0.' = $true
+        }
+        foreach ($case in $bareVersionCases.GetEnumerator()) {
+            foreach ($modifier in @('', 'currently ', 'currently, ', 'presently ', 'presently, ',
+                    'today ', 'today, ', 'at noon ', 'at noon, ')) {
+                Assert-PublicationFixture ($case.Key -f $modifier) -Valid:$case.Value
+            }
+        }
+        foreach ($name in @('Currently', 'Presently', 'Today')) {
+            Assert-PublicationFixture "NuGet approval is pending for Package $name v0.1.0." -Valid
+            Assert-PublicationFixture "NuGet approval is pending for v0.1.0 of Package $name." -Valid
         }
 
         foreach ($separator in @(' while ', ', while ', ' whereas ', ', whereas ', ' but ', ', but ')) {

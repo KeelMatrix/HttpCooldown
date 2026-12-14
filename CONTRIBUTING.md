@@ -56,6 +56,12 @@ to v0.1.1. Commas inside a recognized date belong to the date. The check
 keeps a comma when it separates clauses or list members and drops commas
 used to set off an inline modifier.
 
+Directly before a bare version, a time adverb keeps the same package and
+release status as the statement without it. For example, `HttpCooldown
+v0.1.1 and presently v0.1.0` refers to two HttpCooldown versions. Use `Package
+Today` when `Today` is a literal package ID. Set off a time adverb after the
+word `package` with commas, as in `the package, today, is pending publication`.
+
 A bare label identifies a package when it is a current package alias, a
 dotted or hyphenated ID, or a name with both letters and digits or a
 lowercase-to-uppercase transition. Generic labels such as `Note` and
@@ -68,7 +74,8 @@ version uses the unique explicit owner from the other side of a label when
 available, or the current package when no other owner is stated. Within a
 group, a bare version inherits the preceding package until a member names
 another package or cannot be read. Confirmed references still count. The
-guard compares whole version tokens, including suffixes.
+guard compares whole version tokens, including suffixes, even if the package
+for a version is unresolved.
 
 Commas, `and`, and `or` can separate assertions or join reference list
 members. `But`, `while`, and `whereas` separate clauses with or without a
