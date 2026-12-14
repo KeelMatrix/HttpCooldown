@@ -329,16 +329,23 @@ function Read-PublicationClauses([string]$Sentence) {
     }
 }
 
-function Test-PublicationAssertionForm([string]$Text) {
-    if (($Text.Trim() -replace '[.!?]+$', '') -notmatch $assertion) { return $false }
+function Test-PublicationAssertionForm([string[]]$Parts) {
+    $prefix = ($Parts[0..($Parts.Count - 2)] -join ' ').TrimStart()
+    $text = ("$prefix $($Parts[-1])").TrimEnd() -replace '[.!?]+$', ''
+    $match = [regex]::Match($text, $assertion, 'IgnoreCase')
+    if (!$match.Success) { return $false }
 
-    $subject, $references = $Matches.subject, $Matches.references
+    $subject = $match.Groups['subject'].Value
+    $references = $match.Groups['references']
     if ($subject -and $subject -notmatch "^$neutralSubjectPattern$") {
         $scope = Read-PublicationScope $subject
         if (!$scope -or ($scope.Members | Where-Object Unreadable)) { return $false }
     }
-    if ($references) {
-        $scope = Read-PublicationScope $references
+    # A join before the reference group belongs to the assertion form even when
+    # the group starts with an unreadable member. Inside the group, a join must
+    # preserve the reference form so real list commas can reach the scope parser.
+    if ($references.Success -and $prefix.Length -ge $references.Index) {
+        $scope = Read-PublicationScope $references.Value
         if (!$scope -or ($scope.Members | Where-Object Unreadable)) { return $false }
     }
     return $true
@@ -374,7 +381,7 @@ function Remove-PublicationTime([string]$Sentence) {
         $groups = [Collections.Generic.List[string]]::new()
         for ($start = 0; $start -lt $parts.Count; $start = $end + 1) {
             for ($end = $parts.Count - 1; $end -gt $start; $end--) {
-                if (Test-PublicationAssertionForm ($parts[$start..$end] -join ' ')) { break }
+                if (Test-PublicationAssertionForm $parts[$start..$end]) { break }
             }
             $groups.Add(($parts[$start..$end] -join ' '))
         }
@@ -1093,6 +1100,13 @@ if ($SelfTest) {
         $combinedCases = [ordered]@{
             'NuGet approval is pending{0} for Today v0.1.0.' = $true
             'NuGet approval is pending{0} for Other.Today v0.1.0.' = $true
+            'NuGet approval is pending{0} for the unnamed provider and Other.Package v0.1.0.' = $true
+            'NuGet approval is pending{0} for the unnamed provider and HttpCooldown v0.1.1.' = $true
+            'NuGet approval is pending{0} for the unnamed provider and HttpCooldown v0.1.0.' = $false
+            'NuGet approval is pending{0} for the unnamed provider, Other.Package v0.1.1, and v0.1.0.' = $true
+            'NuGet approval is pending{0} for the unnamed provider, HttpCooldown v0.1.1, and v0.1.0.' = $false
+            'NuGet approval is pending for Other.Package v0.1.0, {1}HttpCooldown v0.1.0 is published.' = $true
+            'NuGet approval is pending for HttpCooldown v0.1.0, {1}Other.Package v0.1.0 is published.' = $false
             'NuGet approval for KeelMatrix.HttpCooldown version 0.1.0{0} is pending.' = $false
             'HttpCooldown v0.1.0 will not be available on{0} NuGet.org.' = $false
             'NuGet approval for HttpCooldown v0.1.0: approved{0} for Other.Package v0.1.0.' = $false
