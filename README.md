@@ -73,14 +73,20 @@ and retries follow that transport's policy. Always dispose returned responses.
   new observation. The gate provides no FIFO, rate smoothing, or in-flight limit.
 - On status 429 or 503, the gate reads one Retry-After value from the header
   representation exposed by .NET. It accepts nonnegative ASCII delta-seconds
-  and all three HTTP-date forms. Date interpretation uses the supplied UTC
-  clock. Recorded deadlines use monotonic time.
+  and all three HTTP-date forms. Dates must represent valid calendar times in
+  years 1900–9999. The legacy two-digit form uses the HTTP 50-year rule.
+  A leap-second value must match a recorded UTC insertion. The gate converts
+  dates once with the supplied UTC clock. Waiting uses monotonic time, counts
+  timer registration toward the deadline, and rounds positive timer delays
+  up to whole milliseconds.
 - `GetStatus()` reports Open with zero remaining, Paused with positive remaining,
   or Suspended with null remaining, plus the number of outstanding waiters.
   Direct callers may use `Observe` and `WaitAsync` without an HTTP handler.
 - One admission calls the inner async handler once. The handler returns the
   original response, including HTTP errors, and leaves its content to the caller.
   The gate and handler keep no request identifiers. They copy and read no bodies.
+  If a custom inner handler completes without a response, HttpCooldown throws
+  `InvalidOperationException`.
 
 | `Observe` result | Meaning |
 | --- | --- |
@@ -106,16 +112,11 @@ still returns the response that caused a suspension.
 
 ## Privacy
 
-When a handler call waits, is admitted, and receives an inner response before
-cancellation at the handler boundary, it uses KeelMatrix.Telemetry for
-best-effort activation and periodic heartbeat. HTTP error responses can qualify.
-Later response observation or caller-side buffering does not change eligibility.
-The package requires KeelMatrix.Telemetry 0.1.2 or later within the 0.1 series.
-Usage reports exclude caller request data and trace context. When the host
-enables .NET HTTP tracing, the shared transport can generate its own trace ID
-for a usage request.
-Gate-only use generates no usage events. Set `KEELMATRIX_NO_TELEMETRY=1` before
-use to opt out. See the [privacy policy](https://github.com/KeelMatrix/HttpCooldown/blob/main/PRIVACY.md).
+Waited handler calls that receive an actual response before cancellation can
+share best-effort usage reports through KeelMatrix.Telemetry. Gate-only callers
+generate no usage events. Set `KEELMATRIX_NO_TELEMETRY=1` before starting the
+process to opt out. The [privacy policy](PRIVACY.md) explains eligibility,
+caller-data isolation, and the shared sender's trace behavior.
 
 ## License
 

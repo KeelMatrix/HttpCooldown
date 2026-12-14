@@ -8,8 +8,8 @@ request until dispatch or completion.
 
 An operation qualifies when it uses a waiting slot, is admitted, and receives
 an inner HTTP response with its cancellation token still active. Gate-only use,
-immediate admission, admission rejection, and transport faults or cancellation
-without an eligible response yield no usage signal. HTTP errors and responses
+immediate admission, admission rejection, a missing response, and transport
+faults or cancellation without an eligible response yield no usage signal. HTTP errors and responses
 that suspend the gate can qualify. Eligibility is decided at response receipt.
 An observation failure or subsequent buffering by `HttpClient` does not
 change that decision. The shared client manages deduplication and heartbeat cadence.

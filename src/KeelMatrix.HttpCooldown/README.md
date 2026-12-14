@@ -7,9 +7,7 @@ waiting callers. Retries and coordination across replicas belong to the applicat
 
 ## Install
 
-Release validation targets .NET 10 on Windows, Linux, and macOS. Older .NET
-targets, Native AOT, trimming, and single-file publishing are outside 0.1.0
-qualification.
+For .NET 10 on Windows, Linux, and macOS.
 
 ```sh
 dotnet add package KeelMatrix.HttpCooldown --version 0.1.0
@@ -50,67 +48,30 @@ sealed class DemoTransport(bool throttle) : HttpMessageHandler
 }
 ```
 
-The example uses controlled transports. In an application, create a fresh
-`CooldownHandler` per pipeline and manage the shared gate at the scope of the
-quota pool, such as a singleton registered for that pool. Distinct quota pools
-use distinct gates, even on the same host. Place a retry policy outside
-`CooldownHandler` so each attempt crosses admission. Inner transport redirects
-and retries follow that transport's policy. Always dispose returned responses.
+Use one gate per quota pool, one handler per pipeline, and async HTTP methods.
+Put retry policies outside the cooldown handler so each attempt crosses
+admission. Dispose each returned response.
 
-## Behavior
+## Before using a shared gate
 
-- The default limits are 256 concurrent waiters and a 24-hour maximum cooldown.
-  Configure 1–4096 waiters and a positive maximum up to seven days. Only waiting
-  requests take a slot. Admissions already granted can still dispatch after a
-  new observation. The gate provides no FIFO, rate smoothing, or in-flight limit.
-- On status 429 or 503, the gate reads one Retry-After value from the header
-  representation exposed by .NET. It accepts nonnegative ASCII delta-seconds
-  and all three HTTP-date forms. Date interpretation uses the supplied UTC
-  clock. Recorded deadlines use monotonic time.
-- `GetStatus()` reports Open with zero remaining, Paused with positive remaining,
-  or Suspended with null remaining, plus the number of outstanding waiters.
-  Direct callers may use `Observe` and `WaitAsync` without an HTTP handler.
-- One admission calls the inner async handler once. The handler returns the
-  original response, including HTTP errors, and leaves its content to the caller.
-  The gate and handler keep no request identifiers. They copy and read no bodies.
+- HTTP 429 and 503 with a valid Retry-After can make new calls wait. A valid
+  delay above the configured maximum suspends the pool until a trusted caller
+  calls `Reset()`. Already-admitted calls can continue.
+- The default caps are 256 waiting callers and a 24-hour cooldown. A full
+  waiting queue rejects new waiters, and cancellation or `HttpClient.Timeout`
+  can end a wait before dispatch.
+- Each admission sends once and returns the original response. The handler
+  does not replay requests.
 
-| `Observe` result | Meaning |
-| --- | --- |
-| `Recorded` | A nonnegative duration, or valid Retry-After at or after the current UTC time, on an open or paused gate. Zero and shorter delays leave the deadline as it was. A longer delay pauses the gate or extends its pause. |
-| `Suspended` | A valid delay exceeds the configured maximum, or a valid nonnegative delay finds the gate already suspended. Call `Reset()` to clear the suspension. |
-| `Past` | A negative direct duration or an HTTP date before the current UTC time. The gate stays in its current state. |
-| `IgnoredStatus` | Status other than 429 or 503. The gate stays in its current state. |
-| `MissingHeader` | An eligible status with no Retry-After field. The gate stays in its current state. |
-| `InvalidHeader` | An eligible status with an empty, malformed, or multiple Retry-After value. The gate stays in its current state. |
-
-## Troubleshooting
-
-| Symptom | What to do |
-| --- | --- |
-| `CooldownQueueFullException` | The wait queue is at capacity. Apply load shedding or a separately configured retry policy. |
-| `CooldownSuspendedException` | A valid delay exceeded the configured maximum. Investigate the provider response and call `Reset()` when it is appropriate to resume. Reset also clears an ordinary pause. |
-| Cancellation or timeout | Check the caller cancellation token and `HttpClient.Timeout`. Both include the time spent waiting. |
-| `NotSupportedException` from `HttpClient.Send` | Use `SendAsync`, `GetAsync`, or another asynchronous HTTP method. |
-
-For example, `gate.Observe(TimeSpan.FromDays(8))` with default options suspends
-the gate. The next `await gate.WaitAsync()` throws before admission. The handler
-still returns the response that caused a suspension.
+See [gate limits, Retry-After validation and observation outcomes](https://github.com/KeelMatrix/HttpCooldown#behavior)
+and [how to handle a full queue, suspension or timeout](https://github.com/KeelMatrix/HttpCooldown#troubleshooting).
 
 ## Privacy
 
-When a handler call waits, is admitted, and receives an inner response before
-cancellation at the handler boundary, it uses KeelMatrix.Telemetry for
-best-effort activation and periodic heartbeat. HTTP error responses can qualify.
-Later response observation or caller-side buffering does not change eligibility.
-The package requires KeelMatrix.Telemetry 0.1.2 or later within the 0.1 series.
-Usage reports exclude caller request data and trace context. When the host
-enables .NET HTTP tracing, the shared transport can generate its own trace ID
-for a usage request.
-Gate-only use generates no usage events. Set `KEELMATRIX_NO_TELEMETRY=1` before
-use to opt out. See the [privacy policy](https://github.com/KeelMatrix/HttpCooldown/blob/main/PRIVACY.md).
+Waited handler calls that receive an eligible response can share best-effort
+usage data. Set `KEELMATRIX_NO_TELEMETRY=1` before starting the process to opt out.
+See [what qualifies and what the sender can transmit](https://github.com/KeelMatrix/HttpCooldown/blob/main/PRIVACY.md).
 
 ## License
 
-MIT. See [LICENSE](https://github.com/KeelMatrix/HttpCooldown/blob/main/LICENSE).
-
-See the [repository](https://github.com/KeelMatrix/HttpCooldown) for examples and development instructions.
+[MIT](https://github.com/KeelMatrix/HttpCooldown/blob/main/LICENSE).

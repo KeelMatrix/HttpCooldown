@@ -65,7 +65,7 @@ public sealed class GateTests
         gate.Observe(TimeSpan.FromSeconds(30));
         gate.Observe(TimeSpan.FromSeconds(1));
         clock.Advance(TimeSpan.FromMilliseconds(500));
-        await WaitForCondition(() => clock.TimersCreated == 2 || waiting.IsCompleted);
+        await WaitForCondition(() => clock.TimersArmed == 2 || waiting.IsCompleted);
         Assert.False(waiting.IsCompleted);
         Assert.Equal(TimeSpan.FromSeconds(29.5), gate.GetStatus().Remaining);
         clock.Advance(TimeSpan.FromSeconds(29.5));
@@ -115,7 +115,7 @@ public sealed class GateTests
 
         // A timeout bounds the negative control: a zero-delay spin never yields.
         Task<CooldownWaitResult> waiting = Task.Run(async () => await gate.WaitAsync(source.Token));
-        await WaitForCondition(() => clock.LiveTimers == 1 || waiting.IsCompleted);
+        await WaitForCondition(() => clock.TimersArmed == 1 || waiting.IsCompleted);
         Assert.False(waiting.IsCompleted);
         Assert.Equal(TimeSpan.FromMilliseconds(1), clock.LastDueTime);
 
@@ -154,7 +154,7 @@ public sealed class GateTests
 
         clock.Advance(TimeSpan.FromSeconds(1));
         // Drive the final tick after the clock has registered all replacement timers.
-        await WaitForCondition(() => clock.TimersCreated == 128 || waiters.Any(waiter => waiter.IsCompleted));
+        await WaitForCondition(() => clock.TimersArmed == 128 || waiters.Any(waiter => waiter.IsCompleted));
         Assert.All(waiters, w => Assert.False(w.IsCompleted));
         Assert.Equal(64, clock.LiveTimers);
         Assert.Equal(64, clock.TimersDisposed);
@@ -214,6 +214,112 @@ public sealed class GateTests
         Assert.Equal(0, clock.LiveTimers);
     }
 
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 9_000_000)]
+    [InlineData(false, 9_999_999)]
+    [InlineData(true, 0)]
+    [InlineData(true, 9_000_000)]
+    [InlineData(true, 9_999_999)]
+    public async Task DelayedRegistrationArmsAgainstTheOriginalDeadline(bool rearm, int registrationTicks)
+    {
+        var clock = new TestClock();
+        var gate = new CooldownGate(new(1), clock);
+        TimeSpan interval = TimeSpan.FromSeconds(1);
+        TimeSpan lag = TimeSpan.FromTicks(registrationTicks);
+        TimeSpan deadline = rearm ? interval * 2 : interval;
+        using var callerTimeout = clock.CancelAfter(deadline + TimeSpan.FromMilliseconds(50));
+
+        gate.Observe(interval);
+        if (!rearm)
+            clock.BeforeTimerCreate = () => clock.Advance(lag);
+
+        Task<CooldownWaitResult> waiting = gate.WaitAsync(callerTimeout.Token).AsTask();
+        if (rearm)
+        {
+            gate.Observe(deadline);
+            clock.BeforeTimerCreate = () => clock.Advance(lag);
+            clock.Advance(interval);
+        }
+
+        await WaitForCondition(() => clock.TimersArmed == (rearm ? 2 : 1) || waiting.IsCompleted);
+        TimeSpan remaining = interval - lag;
+        AssertStatus(gate, CooldownState.Paused, remaining, 1);
+        TimeSpan rounded = TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds));
+        Assert.Equal(rounded, clock.LastDueTime);
+        clock.Advance(rounded);
+        Assert.Equal(deadline + rounded - remaining, (await waiting.WaitAsync(Timeout)).ElapsedWait);
+        Assert.False(callerTimeout.IsCancellationRequested);
+        AssertStatus(gate, CooldownState.Open, TimeSpan.Zero, 0);
+        Assert.Equal(1, clock.PeakTimers);
+        Assert.Equal(clock.TimersCreated, clock.TimersDisposed);
+        Assert.Equal(0, clock.LiveTimers);
+    }
+
+    [Theory]
+    [InlineData("reset")]
+    [InlineData("cancel")]
+    [InlineData("suspend")]
+    public async Task TerminalSignalDuringRegistrationReleasesTheTimerAndSlot(string signal)
+    {
+        var clock = new TestClock();
+        var gate = new CooldownGate(new(1), clock);
+        using var source = new CancellationTokenSource();
+        TimeSpan interval = TimeSpan.FromSeconds(1);
+        gate.Observe(interval);
+        clock.BeforeTimerCreate = () =>
+        {
+            clock.Advance(interval / 2);
+            if (signal == "reset")
+                gate.Reset();
+            else if (signal == "cancel")
+                source.Cancel();
+            else
+                gate.Observe(TimeSpan.FromDays(2));
+        };
+
+        Task<CooldownWaitResult> waiting = gate.WaitAsync(source.Token).AsTask();
+        if (signal == "reset")
+            Assert.Equal(interval / 2, (await waiting.WaitAsync(Timeout)).ElapsedWait);
+        else if (signal == "cancel")
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(Timeout));
+        else
+            await Assert.ThrowsAsync<CooldownSuspendedException>(() => waiting.WaitAsync(Timeout));
+
+        Assert.Equal(0, gate.GetStatus().WaiterCount);
+        Assert.Equal(1, clock.PeakTimers);
+        Assert.Equal(1, clock.TimersDisposed);
+        Assert.Equal(0, clock.LiveTimers);
+    }
+
+    [Fact]
+    public async Task ExtensionDuringPendingRegistrationKeepsTheWaiterUntilTheNewDeadline()
+    {
+        var clock = new TestClock();
+        var gate = new CooldownGate(new(1), clock);
+        TimeSpan interval = TimeSpan.FromSeconds(1);
+        gate.Observe(interval);
+        clock.BeforeTimerCreate = () =>
+        {
+            clock.BeforeTimerCreate = null;
+            clock.Advance(interval / 2);
+            gate.Observe(interval * 2);
+        };
+
+        Task<CooldownWaitResult> waiting = gate.WaitAsync().AsTask();
+        Assert.Equal(interval / 2, clock.LastDueTime);
+        clock.Advance(interval / 2);
+        await WaitForCondition(() => clock.TimersArmed == 2 || waiting.IsCompleted);
+        Assert.False(waiting.IsCompleted);
+        Assert.Equal(interval * 1.5, clock.LastDueTime);
+        AssertStatus(gate, CooldownState.Paused, interval * 1.5, 1);
+        clock.Advance(interval * 1.5);
+        Assert.Equal(interval * 2.5, (await waiting.WaitAsync(Timeout)).ElapsedWait);
+        Assert.Equal(1, clock.PeakTimers);
+        Assert.Equal(2, clock.TimersDisposed);
+        AssertStatus(gate, CooldownState.Open, TimeSpan.Zero, 0);
+    }
+
     [Fact]
     public async Task DeadlineCrossedDuringRegistrationRechecksConcurrentExtension()
     {
@@ -229,7 +335,7 @@ public sealed class GateTests
         };
 
         Task<CooldownWaitResult> waiting = gate.WaitAsync().AsTask();
-        await WaitForCondition(() => clock.TimersCreated == 2 || waiting.IsCompleted);
+        await WaitForCondition(() => clock.TimersArmed >= 1 || waiting.IsCompleted);
         Assert.False(waiting.IsCompleted);
         AssertStatus(gate, CooldownState.Paused, interval * 2, 1);
         Assert.Equal(interval * 2, clock.LastDueTime);
@@ -272,15 +378,19 @@ public sealed class GateTests
         Assert.Equal(0, clock.LiveTimers);
     }
 
-    [Fact]
-    public async Task TimerFailurePropagatesAndReleasesSlot()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TimerFailurePropagatesAndReleasesSlot(bool failOnArm)
     {
-        var clock = new TestClock { FailTimer = true };
+        var clock = new TestClock { FailTimer = !failOnArm, FailTimerArm = failOnArm };
         var gate = new CooldownGate(new(1), clock);
         gate.Observe(TimeSpan.FromSeconds(1));
         await Assert.ThrowsAsync<InvalidOperationException>(() => gate.WaitAsync().AsTask());
         Assert.Equal(0, gate.GetStatus().WaiterCount);
         clock.FailTimer = false;
+        clock.FailTimerArm = false;
+        Assert.Equal(0, clock.LiveTimers);
         Task<CooldownWaitResult> waiting = gate.WaitAsync().AsTask();
         gate.Reset();
         Assert.True((await waiting.WaitAsync(Timeout)).Waited);
@@ -354,7 +464,7 @@ public sealed class GateTests
             finally { release.TrySetResult(); }
 
             await expiry.WaitAsync(Timeout);
-            await WaitForCondition(() => clock.TimersCreated > expectedTimers);
+            await WaitForCondition(() => clock.TimersArmed > expectedTimers);
             interval /= 2;
         }
 

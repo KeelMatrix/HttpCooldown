@@ -29,6 +29,7 @@ public sealed class CooldownHandler : DelegatingHandler
     }
 
     /// <summary>Waits for admission, sends once, and returns the caller-owned response after observation.</summary>
+    /// <exception cref="InvalidOperationException">The inner handler completed without a response.</exception>
     /// <remarks>
     /// Usage reporting applies when the call waited and the inner handler returned a response before cancellation
     /// was observed at response receipt. Later observation or caller-side buffering cannot change that eligibility.
@@ -41,7 +42,8 @@ public sealed class CooldownHandler : DelegatingHandler
     {
         ArgumentNullException.ThrowIfNull(request);
         CooldownWaitResult wait = await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        HttpResponseMessage response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        HttpResponseMessage response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The inner handler completed without a response.");
         bool eligible = wait.Waited && !cancellationToken.IsCancellationRequested;
         try
         {

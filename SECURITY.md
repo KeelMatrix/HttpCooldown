@@ -15,7 +15,8 @@ Security fixes are prioritized for the latest released package line.
 ## Safe Configuration
 
 Only share a gate among clients that can safely share a cooldown. An upstream
-response can pause or suspend its configured pool. Restrict `Reset()` to
-trusted application code. The waiting cap bounds retained admissions, and
+HTTP 429 or 503 response with a valid Retry-After can pause or suspend its
+configured pool. Restrict `Reset()` to trusted application code. The waiting cap
+bounds retained admissions, and
 additional request-rate and concurrency limits can be enforced in the host.
 See [PRIVACY.md](PRIVACY.md) for the usage reporting and data boundary.

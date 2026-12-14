@@ -26,5 +26,9 @@ runs the full checks. Manual dispatch takes an explicit pre-icon input for an
 iconless development commit. The release workflow requires successful full
 validation on a push to `main` for the exact tagged commit, finalized release
 documentation, and NuGet.org Trusted Publishing configured for `release.yml`.
+Validation checks the visible install instructions in both READMEs, the
+release changelog entry, and the promoted API baseline before building the
+release archives. The workflow receives the version after archive inspection
+and the isolated consumer check.
 
 Please send vulnerability reports through the [private reporting routes](SECURITY.md).

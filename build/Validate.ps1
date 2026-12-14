@@ -1,7 +1,8 @@
 param(
     [switch]$PreIcon,
     [string]$Tag,
-    [string]$OutputDirectory
+    [string]$OutputDirectory,
+    [string]$GitHubOutput
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,7 +21,9 @@ if ((Test-Path -LiteralPath $feed) -and @(Get-ChildItem -LiteralPath $feed -Forc
 if ($PreIcon -and ($Tag -or (Test-Path -LiteralPath 'icon.png'))) {
     throw 'Pre-icon validation is only valid on an iconless development checkout.'
 }
-New-Item -ItemType Directory -Path $work, $feed -Force | Out-Null
+if ($GitHubOutput -and !$Tag) {
+    throw 'GitHub release output requires a release tag.'
+}
 
 function Assert-WebsiteMetadata([System.Collections.IDictionary]$Manifest, [hashtable]$Metadata) {
     $classification = $Manifest.packages[$Metadata.PackageId]
@@ -59,6 +62,11 @@ if ($metadata.PackageId -cne 'KeelMatrix.HttpCooldown' -or $metadata.IsPackable 
     throw 'The evaluated shipping project has unexpected package metadata.'
 }
 
+$releaseVersion = if ($Tag) {
+    & "$PSScriptRoot/Test-Release.ps1" -Tag $Tag -Version $metadata.PackageVersion
+}
+New-Item -ItemType Directory -Path $work, $feed -Force | Out-Null
+
 foreach ($other in Get-ChildItem src, tests, examples -Recurse -Filter '*.csproj') {
     if ((Resolve-Path -LiteralPath $project).Path -ne $other.FullName) {
         $packable = dotnet msbuild $other.FullName -nologo -getProperty:IsPackable
@@ -94,7 +102,6 @@ foreach ($path in @('.vs/cache/file', $localConfig[0], $localConfig[1])) {
 Write-Host 'Website metadata, project roles and IDE and configuration ignores passed, including negative controls.'
 
 & "$PSScriptRoot/Test-Release.ps1" -Tag "v$($metadata.PackageVersion)" -Version $metadata.PackageVersion -SelfTest
-if ($Tag) { & "$PSScriptRoot/Test-Release.ps1" -Tag $Tag -Version $metadata.PackageVersion }
 
 $elapsed = [Diagnostics.Stopwatch]::StartNew()
 dotnet --version
@@ -164,3 +171,6 @@ try {
     dotnet run --project SharedPool.csproj -c Release --no-restore
 } finally { Pop-Location }
 Write-Host "Isolated consumer passed in $($elapsed.Elapsed). Archives: $feed"
+if ($GitHubOutput) {
+    "version=$releaseVersion" >> $GitHubOutput
+}

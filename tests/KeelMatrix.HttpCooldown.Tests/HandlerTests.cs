@@ -199,10 +199,49 @@ public sealed class HandlerTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task MissingInnerResponseCannotBeObservedOrCounted(bool waited, bool cancelBeforeReceipt)
+    {
+        var clock = new TestClock { FailUtc = true };
+        var gate = new CooldownGate(new(1), clock);
+        using var cancellation = new CancellationTokenSource();
+        using var transport = new Transport((_, _) =>
+        {
+            if (cancelBeforeReceipt)
+                cancellation.Cancel();
+
+            return Task.FromResult<HttpResponseMessage>(null!);
+        });
+        int signals = 0;
+        using var handler = new CooldownHandler(gate, () => Interlocked.Increment(ref signals)) { InnerHandler = transport };
+        using var client = new HttpClient(handler, disposeHandler: false);
+        if (waited)
+            gate.Observe(TimeSpan.FromSeconds(1));
+
+        Task<HttpResponseMessage> pending = client.GetAsync("https://example.invalid/no-response", cancellation.Token);
+        if (waited)
+        {
+            Assert.Equal(0, transport.AsyncCalls);
+            clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => pending.WaitAsync(Timeout));
+        Assert.Equal(1, transport.AsyncCalls);
+        Assert.Equal(0, signals);
+        Assert.Equal(0, clock.UtcReads);
+        Assert.Equal(0, clock.LiveTimers);
+        Assert.Equal(CooldownState.Open, gate.GetStatus().State);
+    }
+
+    [Theory]
     [InlineData("returned after cancellation", 0)]
     [InlineData("transport cancellation", 0)]
     [InlineData("observing fails", 1)]
     [InlineData("response suspends", 1)]
+    [InlineData("503 records", 1)]
     [InlineData("outer buffering cancels", 1)]
     public async Task UsageEligibilityIsDecidedAtInnerResponseReceipt(string scenario, int expectedSignals)
     {
@@ -217,9 +256,12 @@ public sealed class HandlerTests
         {
             "observing fails" => Throttled("Thu, 01 Jan 2026 00:00:10 GMT"),
             "response suspends" => Throttled("9999999"),
+            "503 records" => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
             _ => new HttpResponseMessage(HttpStatusCode.BadGateway)
         };
         response.Content = scenario == "outer buffering cancels" ? buffer : body;
+        if (scenario == "503 records")
+            response.Headers.TryAddWithoutValidation("Retry-After", "1");
         using var transport = new Transport((_, token) =>
         {
             dispatched.TrySetResult(token);
@@ -274,7 +316,12 @@ public sealed class HandlerTests
         Assert.Equal(expectedSignals, signals);
         Assert.Equal(0, body.Reads);
         Assert.Equal(0, clock.LiveTimers);
-        Assert.Equal(scenario == "response suspends" ? CooldownState.Suspended : CooldownState.Open, gate.GetStatus().State);
+        Assert.Equal(scenario switch
+        {
+            "response suspends" => CooldownState.Suspended,
+            "503 records" => CooldownState.Paused,
+            _ => CooldownState.Open
+        }, gate.GetStatus().State);
     }
 
     private static HttpClient Client(CooldownGate gate, Transport transport) =>

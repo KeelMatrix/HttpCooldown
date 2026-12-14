@@ -59,8 +59,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          ./build/Validate.ps1 -Tag $env:GITHUB_REF_NAME -OutputDirectory artifacts/release
-          "version=$($env:GITHUB_REF_NAME.Substring(1))" >> $env:GITHUB_OUTPUT
+          ./build/Validate.ps1 -Tag $env:GITHUB_REF_NAME -OutputDirectory artifacts/release -GitHubOutput $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v7
         with:
           name: nuget-release

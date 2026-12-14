@@ -101,7 +101,8 @@ internal static partial class RetryAfter
             }
         }
 
-        if (year < 1 || day > DateTime.DaysInMonth(year, month))
+        if (year < 1900 || day > DateTime.DaysInMonth(year, month) ||
+            (second == 60 && !IsLeapSecondDay(year, month, day)))
             return false;
 
         // Validate the weekday on the stated date before carrying a leap second into the next minute.
@@ -110,14 +111,23 @@ internal static partial class RetryAfter
             return false;
 
         if (second == 60)
-        {
-            if (date > DateTimeOffset.MaxValue.AddSeconds(-1))
-                return false;
-
             date = date.AddSeconds(1);
-        }
 
         delay = date - (utc ?? clock.GetUtcNow());
         return true;
+    }
+
+    private static bool IsLeapSecondDay(int year, int month, int day)
+    {
+        // UTC insertion days from the IERS history, through Bulletin C 72.
+        // https://hpiers.obspm.fr/iers/bul/bulc/Leap_Second.dat lists the following effective dates.
+        ReadOnlySpan<int> insertionDays =
+        [
+            19720630, 19721231, 19731231, 19741231, 19751231, 19761231, 19771231,
+            19781231, 19791231, 19810630, 19820630, 19830630, 19850630, 19871231,
+            19891231, 19901231, 19920630, 19930630, 19940630, 19951231, 19970630,
+            19981231, 20051231, 20081231, 20120630, 20150630, 20161231
+        ];
+        return insertionDays.BinarySearch(year * 10_000 + month * 100 + day) >= 0;
     }
 }

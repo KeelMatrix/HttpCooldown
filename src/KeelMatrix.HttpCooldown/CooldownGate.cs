@@ -36,6 +36,7 @@ public sealed class CooldownGate
     /// <summary>Waits for admission, using one slot only if the gate is paused.</summary>
     /// <param name="cancellationToken">Cancels a pending admission, including an already-cancelled immediate call.</param>
     /// <returns>Whether a slot was used and the monotonic time spent waiting.</returns>
+    /// <remarks>Timer registration time counts toward the deadline. Positive delays round up to whole milliseconds.</remarks>
     /// <exception cref="CooldownQueueFullException">The gate was paused with all waiting slots in use.</exception>
     /// <exception cref="CooldownSuspendedException">The gate was suspended before admission.</exception>
     /// <exception cref="OperationCanceledException">Cancellation won before admission.</exception>
@@ -150,7 +151,9 @@ public sealed class CooldownGate
     /// <exception cref="ArgumentNullException"><paramref name="response"/> is null.</exception>
     /// <remarks>
     /// Accepts ASCII delta-seconds and all three HTTP-date forms. The gate inspects the header representation
-    /// exposed by .NET. HTTP-date conversion uses the supplied clock's UTC time. Waiting uses monotonic time.
+    /// exposed by .NET. HTTP dates must represent valid calendar times from year 1900 through 9999.
+    /// A leap-second value must denote a recorded UTC insertion. HTTP-date conversion uses the supplied UTC clock.
+    /// Waiting uses monotonic time.
     /// </remarks>
     public CooldownObservation Observe(HttpResponseMessage response)
     {
@@ -201,20 +204,27 @@ public sealed class CooldownGate
 
     private async Task DelayOrWakeAsync(long sampledAt, TimeSpan remaining, Task wake, CancellationToken cancellationToken)
     {
-        const long ticksPerMillisecond = TimeSpan.TicksPerMillisecond;
-        long timerTicks = (remaining.Ticks + ticksPerMillisecond - 1) / ticksPerMillisecond * ticksPerMillisecond;
         var elapsed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using CancellationTokenRegistration cancellation = cancellationToken.UnsafeRegister(
             static signal => ((TaskCompletionSource)signal!).TrySetResult(), elapsed);
 
         ITimer timer = clock.CreateTimer(static signal => ((TaskCompletionSource)signal!).TrySetResult(),
-            elapsed, TimeSpan.FromTicks(timerTicks), Timeout.InfiniteTimeSpan);
+            elapsed, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         // Keep the slot until disposal completes, including on expiry. Only then may
         // a recheck rearm this waiter or release the slot to another waiter.
         await using (timer.ConfigureAwait(false))
         {
-            // The timer starts its relative delay at registration. If the sampled pause
-            // elapsed in that window, dispose and let the locked check use current state.
+            // Registration can consume part of the sampled interval. Arm only for
+            // the remaining time, or recheck gate state immediately if it has expired.
+            TimeSpan untilDeadline = remaining - clock.GetElapsedTime(sampledAt);
+            if (untilDeadline <= TimeSpan.Zero || wake.IsCompleted || elapsed.Task.IsCompleted)
+                return;
+
+            const long ticksPerMillisecond = TimeSpan.TicksPerMillisecond;
+            long timerTicks = (untilDeadline.Ticks + ticksPerMillisecond - 1) / ticksPerMillisecond * ticksPerMillisecond;
+            if (!timer.Change(TimeSpan.FromTicks(timerTicks), Timeout.InfiniteTimeSpan))
+                throw new InvalidOperationException("The cooldown timer could not be armed.");
+
             if (clock.GetElapsedTime(sampledAt) < remaining)
                 await Task.WhenAny(elapsed.Task, wake).ConfigureAwait(false);
         }
