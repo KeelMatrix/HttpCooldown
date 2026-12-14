@@ -57,25 +57,29 @@ keeps a comma when it separates clauses or list members and drops commas
 used to set off an inline modifier.
 
 Directly before a bare version, a time adverb keeps the same package and
-release status as the statement without it. For example, `HttpCooldown
-v0.1.1 and presently v0.1.0` refers to two HttpCooldown versions. Use `Package
-Today` when `Today` is a literal package ID. Set off a time adverb after the
-word `package` with commas, as in `the package, today, is pending publication`.
+release status as the statement without it. The phrase `HttpCooldown v0.1.1
+and presently v0.1.0` refers to two HttpCooldown versions. Set off a time adverb
+after the word `package` with commas, as in `the package, today, is pending
+publication`.
 
 A bare label identifies a package when it is a current package alias, a
 dotted or hyphenated ID, or a name with both letters and digits or a
 lowercase-to-uppercase transition. Generic labels such as `Note` and
-`Update` supply no owner. Use `Package <id>` for a package whose bare name
-could be a generic label.
+`Update` supply no owner. In a package reference, `Package <id>` names that
+ID literally. `Package Release`, `Package Package`, and `Package Today` refer
+to other packages. `Package HttpCooldown` and `Package KeelMatrix.HttpCooldown`
+refer to this package.
 
 Version groups accept commas, `and`, `or`, and slashes with or without spaces.
 Use bare versions or introduce them with `version` or `versions`. A bare
 version uses the unique explicit owner from the other side of a label when
 available, or the current package when no other owner is stated. Within a
 group, a bare version inherits the preceding package until a member names
-another package or cannot be read. Confirmed references still count. The
-guard compares whole version tokens, including suffixes, even if the package
-for a version is unresolved.
+another package or cannot be read. A version with an incomplete explicit
+owner stays unresolved, even when another member names the package.
+For instance, `v0.1.0 of the package to be confirmed` keeps the exact version
+`0.1.0` and has an unresolved owner. The check compares the complete version
+token in both reference orders, including prerelease and build suffixes.
 
 Commas, `and`, and `or` can separate assertions or join reference list
 members. `But`, `while`, and `whereas` separate clauses with or without a

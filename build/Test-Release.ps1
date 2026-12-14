@@ -123,19 +123,14 @@ $timeWord = "(?>$timeQualifier|$timeAdverb)"
 $wordStart = '(?<![\w.+-])'
 $wordEnd = '(?=$|[ !?,:–—/]|\.(?![\w]))'
 $explicitPackage = 'package '
-$timeSpan = "(?<literalName>$wordStart$explicitPackage$timeAdverb$wordEnd)|(?<before>,? *)$wordStart$timeWord(?:,? $timeWord)*$wordEnd(?<after>,? *)"
+$timeSpan = "(?<literalName>$wordStart$explicitPackage(?:package|$timeAdverb)$wordEnd)|(?<before>,? *)$wordStart$timeWord(?:,? $timeWord)*$wordEnd(?<after>,? *)"
 $unqualifiedRelease = "$publicationArticle(?:target )?(?:$nuget )?(?:package|version)"
 $neutralSubjectPattern = "(?:${publicationArticle}(?:status|availability)|$approvalModifiers$approval(?: status)?|$unqualifiedRelease)"
 # A reserved time word can be a literal ID only with the Package introducer.
 $implicitPackageName = "(?!$timeAdverb(?: |$))$packageName"
-$namedPackage = "(?:$explicitPackage(?<namedPackage>$packageName)|(?<namedPackage>$implicitPackageName))"
-$memberPattern = @(
-    "$publicationArticle$versionSelection of $namedPackage"
-    "$publicationArticle$versionSelection"
-    "$publicationArticle$namedPackage $versionSelection"
-    "$publicationArticle$explicitPackage(?<namedPackage>$packageName)"
-    "(?<barePackage>$implicitPackageName)"
-) -join '|'
+$literalOwner = "$publicationArticle$explicitPackage(?<id>$packageName)"
+$referenceOwner = "(?:$explicitPackage$packageName|$implicitPackageName|(?:$explicitPackage|unnamed ).+?)"
+$versionedMember = "^(?:$publicationArticle$versionSelection(?: of (?<owner>.+))?|$publicationArticle(?<owner>$referenceOwner) $versionSelection)$"
 
 function Test-BarePackageName([string]$Name) {
     # A single ordinary word could be a label or a package. Spelled-out
@@ -145,18 +140,45 @@ function Test-BarePackageName([string]$Name) {
     )
 }
 
-function Read-PublicationScope([string]$Text) {
-    $group = $Text -replace ' status$', ''
+function Read-PublicationMember([string]$Text, [bool]$AllowBarePackage) {
+    $version = $null
+    $owner = $Text
+    if ($Text -match $versionedMember) {
+        # Resolve the owner only after capturing the whole version. A version
+        # with an incomplete owner must not inherit a preceding package.
+        $version = $Matches.number
+        $owner = $Matches.owner
+        if (!$owner) { return @{ Version = $version } }
+    }
+
+    $literal = $owner -match "^$literalOwner$"
+    $name = if ($literal) { $Matches.id } elseif ($owner -match "^$implicitPackageName$") { $owner }
+    if ($name -in @('KeelMatrix.HttpCooldown', 'HttpCooldown') -or
+        (!$literal -and $name -in @('package', 'release'))) {
+        return @{ Package = 'HttpCooldown'; Version = $version }
+    }
+    if ($name -and ($literal -or $version -or $AllowBarePackage -or (Test-BarePackageName $name))) {
+        return @{ Package = $name.ToLowerInvariant(); Version = $version }
+    }
+    return @{ Unreadable = $true; Version = $version }
+}
+
+function Read-PublicationScope([string]$Text, [switch]$Reference) {
+    # A literal ID at the end of a reference cannot double as a release topic
+    # or a status label. A standalone topic can still describe publication.
+    $literalReference = $Text -match "\b$versionSelection of $literalOwner$" -or
+        ($Reference -and $Text -match "^$literalOwner$")
+    $group = if ($literalReference) { $Text } else { $Text -replace ' status$', '' }
     if (!$group -or $group -match "^$neutralSubjectPattern$") { return }
 
-    $hasTopic = $group -match "^$publicationArticle$topic$"
+    $hasTopic = !$literalReference -and $group -match "^$publicationArticle$topic$"
     $isApproval = $hasTopic -and $group -match "^$publicationArticle$approvalTopic$"
     if ($hasTopic) {
         return @{ Topic = $hasTopic; Approval = $isApproval; Members = @() }
     }
 
     if ($group -match "^$publicationArticle(?<topic>$topic)(?: status)? (?:of|for) (?<group>.+)$" -or
-        $group -match "^(?<group>.+?)(?:'s)? (?<topic>$topic)$") {
+        (!$literalReference -and $group -match "^(?<group>.+?)(?:'s)? (?<topic>$topic)$")) {
         $hasTopic = $true
         $matchedTopic, $group = $Matches.topic, $Matches.group
         $isApproval = $matchedTopic -match "^$approvalTopic$"
@@ -169,24 +191,8 @@ function Read-PublicationScope([string]$Text) {
     # A generic label or subject cannot name a package by looking like one word.
     # A publication group or a qualified ID can identify a bare package name.
     $allowBarePackage = $hasTopic -or ($pieces.Count -gt 1 -and $group -match "\b(?:HttpCooldown|$versionToken)\b")
-    $members = @(foreach ($piece in $pieces) {
-        if ($piece -match "^(?:$memberPattern)$") {
-            $owner = $Matches.namedPackage ?? $Matches.barePackage
-            $number = $Matches.number
-            if ($owner -in @('KeelMatrix.HttpCooldown', 'HttpCooldown', 'package', 'release')) {
-                @{ Package = 'HttpCooldown'; Version = $number }
-            } elseif (!$owner -and $number) {
-                @{ Version = $number }
-            } elseif ($Matches.namedPackage -or $allowBarePackage -or (Test-BarePackageName $owner)) {
-                @{ Package = $owner.ToLowerInvariant(); Version = $number }
-            } else {
-                @{ Unreadable = $true }
-            }
-        } else {
-            @{ Unreadable = $true }
-        }
-    })
-    if ($hasTopic -or ($members | Where-Object { !$_.Unreadable })) {
+    $members = @(foreach ($piece in $pieces) { Read-PublicationMember $piece $allowBarePackage })
+    if ($hasTopic -or ($members | Where-Object { $_.Version -or !$_.Unreadable })) {
         return @{ Topic = $hasTopic; Approval = $isApproval; Members = $members }
     }
 }
@@ -220,7 +226,7 @@ function Read-PublicationClause([string]$Text) {
         $scope = Read-PublicationScope $subject
         $neutralSubject = !$subject -or $subject -match "^$neutralSubjectPattern$"
         $releaseAssertion = $scope -or $neutralSubject -or $publicationPredicate
-        $qualification = if ($references -and $releaseAssertion) { Read-PublicationScope $references }
+        $qualification = if ($references -and $releaseAssertion) { Read-PublicationScope $references -Reference }
 
         if ($scope) { $scopes.Add($scope) }
         if ($qualification) { $scopes.Add($qualification) }
@@ -264,24 +270,29 @@ function Resolve-PublicationScopes([hashtable[]]$Scopes) {
             if (!$otherOwners.Count) { 'HttpCooldown' } elseif ($otherOwners.Count -eq 1) { $otherOwners[0] }
         }
         $partial = $false
-        $unboundVersions = [Collections.Generic.List[string]]::new()
+        $unbound = [Collections.Generic.List[hashtable]]::new()
         $references = @(foreach ($member in $scope.Members) {
             if ($member.Unreadable) {
                 $partial = $true
                 $owner = $null
-            } else {
-                if ($member.Package) { $owner = $member.Package }
-                if ($owner) {
-                    @{ Package = $owner; Version = $member.Version }
-                } elseif ($partial -or $ownerUncertain -or 'HttpCooldown' -cin $otherOwners) {
-                    $unboundVersions.Add($member.Version)
-                }
+            } elseif ($member.Package) {
+                $owner = $member.Package
+            }
+            if ($owner) {
+                @{ Package = $owner; Version = $member.Version }
+            } elseif ($member.Version) {
+                # An unqualified version can be limited to known unrelated
+                # owners. An explicit incomplete owner has no such limit.
+                $unbound.Add(@{
+                    Version = $member.Version
+                    CouldBeTarget = $partial -or $ownerUncertain -or 'HttpCooldown' -cin $otherOwners
+                })
             }
         })
         @{
             References = $references
-            Partial = $partial -or $unboundVersions.Count -gt 0
-            UnboundVersions = $unboundVersions.ToArray()
+            Partial = $partial -or [bool]($unbound | Where-Object CouldBeTarget)
+            Unbound = $unbound.ToArray()
         }
     }
 }
@@ -291,7 +302,7 @@ function Test-PublicationClause($Clause, [string]$Version) {
 
     $scopes = @(Resolve-PublicationScopes $Clause.Scopes)
     $references = @($scopes | ForEach-Object { $_.References })
-    $unbound = @($scopes | ForEach-Object { $_.UnboundVersions })
+    $unbound = @($scopes | ForEach-Object { $_.Unbound } | Where-Object CouldBeTarget | ForEach-Object Version)
     if (!$Clause.Cue -and !($references | Where-Object Version) -and !$unbound.Count) { return $false }
 
     $target = @($references | Where-Object Package -CEQ 'HttpCooldown')
@@ -341,7 +352,7 @@ function Test-PublicationJoin([string[]]$Parts) {
     $prefix = ($Parts[0..($Parts.Count - 2)] -join ' ').TrimStart()
     $text = ("$prefix $($Parts[-1])").TrimEnd() -replace '[.!?]+$', ''
     # A fixed list separator can leave just a reference member in this fragment.
-    if ($text -match "^(?:$memberPattern)$" -and $Matches.number) { return $true }
+    if ((Read-PublicationMember $text).Version) { return $true }
 
     $match = [regex]::Match($text, $assertion, 'IgnoreCase')
     if (!$match.Success) { return $false }
@@ -350,14 +361,14 @@ function Test-PublicationJoin([string[]]$Parts) {
     $references = $match.Groups['references']
     if ($subject -and $subject -notmatch "^$neutralSubjectPattern$") {
         $scope = Read-PublicationScope $subject
-        if (!$scope -or ($scope.Members | Where-Object Unreadable)) { return $false }
+        if (!$scope -or ($scope.Members | Where-Object { $_.Unreadable -and !$_.Version })) { return $false }
     }
     # A join before the reference group belongs to the assertion form even when
     # the group starts with an unreadable member. Inside the group, a join must
     # preserve the reference form so real list commas can reach the scope parser.
     if ($references.Success -and $prefix.Length -ge $references.Index) {
-        $scope = Read-PublicationScope $references.Value
-        if (!$scope -or ($scope.Members | Where-Object Unreadable)) { return $false }
+        $scope = Read-PublicationScope $references.Value -Reference
+        if (!$scope -or ($scope.Members | Where-Object { $_.Unreadable -and !$_.Version })) { return $false }
     }
     return $true
 }
@@ -1178,6 +1189,51 @@ if ($SelfTest) {
             Assert-PublicationFixture "NuGet approval is pending for Package $name v0.1.0." -Valid
             Assert-PublicationFixture "NuGet approval is pending for v0.1.0 of Package $name." -Valid
         }
+
+        # Owner resolution must preserve the whole version and explicit IDs.
+        $referenceCases = [ordered]@{
+            '{0}Package KeelMatrix.HttpCooldown v0.1.0' = $false
+            '{0}v0.1.0 of HttpCooldown' = $false
+            '{0}v0.1.0' = $false
+            'HttpCooldown v0.1.1 and {0}v0.1.0' = $false
+            'HttpCooldown v0.1.1 and {0}v0.1.0 of the package' = $false
+            'HttpCooldown v0.1.1 and {0}v0.1.0 of the package to be confirmed' = $false
+            'HttpCooldown v0.1.1 and package to be confirmed{1}v0.1.0' = $false
+        }
+        foreach ($id in @('Release', 'Package', 'Today')) {
+            $referenceCases["Package $id{1}v0.1.0"] = $true
+            $referenceCases["{0}v0.1.0 of Package $id"] = $true
+        }
+        foreach ($case in $referenceCases.GetEnumerator()) {
+            foreach ($time in @('', 'presently', 'at noon')) {
+                $prefix = if ($time) { "$time " } else { '' }
+                $inline = if ($time) { ", $time, " } else { ' ' }
+                $reference = $case.Key -f $prefix, $inline
+                Assert-PublicationFixture "NuGet approval is pending for $reference." -Valid:$case.Value
+            }
+        }
+        foreach ($separator in @(' and ', ', ', '/')) {
+            foreach ($owner in @('the package to be confirmed', 'Package Release')) {
+                foreach ($time in @('', 'presently, ', 'as of Tuesday, ')) {
+                    $first = 'NuGet approval is pending for Other.Package v0.1.1'
+                    Assert-PublicationFixture "$first${separator}${time}v0.1.0 of $owner." -Valid:($owner -ceq 'Package Release')
+                }
+            }
+        }
+        foreach ($owner in @('the package', 'Package HttpCooldown')) {
+            foreach ($number in @('0.1.0', '0.1.1', '0.1.0-preview.1', '0.1.0+build.1', '0.1.0.1')) {
+                foreach ($time in @('', 'presently ', 'as of Tuesday, ')) {
+                    $reference = "$($time)v$number of $owner"
+                    Assert-PublicationFixture "NuGet approval is pending for HttpCooldown v0.1.1 and $reference." -Valid:($number -cne '0.1.0')
+                }
+            }
+        }
+        Assert-PublicationFixture 'NuGet approval is pending for Package Package today v0.1.0.' -Valid
+        Assert-PublicationFixture 'NuGet approval is pending for v0.1.0 of the package, while approval is granted for HttpCooldown v0.1.0.'
+        Assert-PublicationFixture 'NuGet approval is granted for HttpCooldown v0.1.0, while approval is pending for v0.1.0 of Package Release.' -Valid
+        Assert-PublicationFixture 'Publication of 7Zip4PowerShell v0.1.1 and Other.Package v0.1.1: v0.1.0 of the package is pending.'
+        Assert-PublicationFixture 'NuGet approval is presently granted for HttpCooldown v0.1.0.' -Valid
+        Assert-PublicationFixture 'HttpCooldown v0.1.0: Requests are pending.' -Valid
 
         foreach ($separator in @(' while ', ', while ', ' whereas ', ', whereas ', ' but ', ', but ')) {
             Assert-PublicationFixture "Other.Package v0.1.0 is published$($separator)Publication for HttpCooldown v0.1.0 is pending."
