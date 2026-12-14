@@ -1,0 +1,35 @@
+name: CI
+run-name: CI ${{ inputs.pre_icon && 'pre-icon' || 'full' }} / ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      pre_icon:
+        description: Validate an iconless development commit
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    name: Validate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Verify build, tests, package and clean consumer
+        shell: pwsh
+        env:
+          PRE_ICON: ${{ inputs.pre_icon }}
+        run: ./build/Validate.ps1 -PreIcon:($env:PRE_ICON -eq 'true')

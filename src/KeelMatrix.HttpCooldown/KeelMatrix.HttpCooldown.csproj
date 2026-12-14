@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>KeelMatrix.HttpCooldown</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>KeelMatrix</Authors>
+    <Description>Share Retry-After cooldowns across explicitly related HttpClients with bounded cancellable waiting, monotonic deadlines and no automatic request replay.</Description>
+    <PackageTags>keelmatrix-public-product;keelmatrix-primary;httpclient;retry-after;cooldown;throttling;dotnet</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/KeelMatrix/HttpCooldown</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/KeelMatrix/HttpCooldown</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon Condition="'$(PreIconValidation)' != 'true'">icon.png</PackageIcon>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <DefaultItemExcludes>$(DefaultItemExcludes);**/.env;**/.env.*;**/*.local.json;**/*.pfx;**/*.key;**/*.pem</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="KeelMatrix.Telemetry" />
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" PrivateAssets="all" />
+    <InternalsVisibleTo Include="KeelMatrix.HttpCooldown.Tests" />
+    <None Update="README.md" Pack="true" PackagePath="" />
+    <None Include="../../icon.png" Pack="true" PackagePath="icon.png" Link="icon.png" Condition="'$(PreIconValidation)' != 'true'" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,98 @@
+# KeelMatrix.HttpCooldown
+
+HttpCooldown lets several HttpClients share one provider cooldown in a single
+process. A caller-owned gate pauses new asynchronous requests after an HTTP
+429 or 503 Retry-After response, preserves the longest deadline, and bounds
+waiting callers. Retries and coordination across replicas belong to the application.
+
+## Install
+
+Requires .NET 10.
+
+```sh
+dotnet add package KeelMatrix.HttpCooldown --version 0.1.0
+```
+
+## Quick Start
+
+Create one gate for each provider quota pool. Give each related client its own
+handler and share the gate between those handlers. Use asynchronous HTTP methods.
+
+```csharp
+using System.Net;
+using System.Net.Http.Headers;
+using KeelMatrix.HttpCooldown;
+
+var gate = new CooldownGate(new CooldownOptions());
+using var a = new HttpClient(new CooldownHandler(gate) { InnerHandler = new DemoTransport(true) });
+using var b = new HttpClient(new CooldownHandler(gate) { InnerHandler = new DemoTransport(false) });
+using var first = await a.GetAsync("https://example.invalid/a");
+Console.WriteLine(first.StatusCode); // TooManyRequests, recording a one-second pause.
+using var second = await b.GetAsync("https://example.invalid/b");
+Console.WriteLine(second.StatusCode); // OK, after the pause.
+
+sealed class DemoTransport(bool throttle) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var response = new HttpResponseMessage(throttle ? HttpStatusCode.TooManyRequests : HttpStatusCode.OK);
+        if (throttle)
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(1));
+
+        return Task.FromResult(response);
+    }
+}
+```
+
+The example uses controlled transports. In an application, create a fresh
+`CooldownHandler` per pipeline and manage the shared gate at the scope of the
+quota pool, such as a singleton registered for that pool. Distinct quota pools
+use distinct gates, even on the same host. Place a retry policy outside
+`CooldownHandler` so each attempt crosses admission. Inner transport redirects
+and retries follow that transport's policy. Always dispose returned responses.
+
+## Behavior
+
+- The default limits are 256 concurrent waiters and a 24-hour maximum cooldown.
+  Configure 1–4096 waiters and a positive maximum up to seven days. Only waiting
+  requests take a slot. Admissions already granted can still dispatch after a
+  new observation. The gate provides no FIFO, rate smoothing, or in-flight limit.
+- On status 429 or 503, the gate reads one Retry-After value. It accepts
+  nonnegative ASCII delta-seconds and HTTP dates. HTTP dates require an accurate
+  host UTC clock. Once recorded, elapsed time is monotonic and a shorter pause
+  cannot move the deadline earlier. Zero records no extension. Other statuses,
+  missing or invalid values, and past dates leave the state intact.
+- `GetStatus()` reports Open with zero remaining, Paused with positive remaining,
+  or Suspended with null remaining, plus the number of outstanding waiters.
+  Direct callers may use `Observe` and `WaitAsync` without an HTTP handler.
+- One admission calls the inner async handler once. The handler returns the
+  original response, including HTTP errors, and leaves its content to the caller.
+  The gate and handler keep no request identifiers. They copy and read no bodies.
+
+## Troubleshooting
+
+| Symptom | What to do |
+| --- | --- |
+| `CooldownQueueFullException` | The wait queue is at capacity. Apply load shedding or a separately configured retry policy. |
+| `CooldownSuspendedException` | A valid delay exceeded the configured maximum. Investigate the provider response and call `Reset()` when it is appropriate to resume. Reset also clears an ordinary pause. |
+| Cancellation or timeout | Check the caller cancellation token and `HttpClient.Timeout`. Both include the time spent waiting. |
+| `NotSupportedException` from `HttpClient.Send` | Use `SendAsync`, `GetAsync`, or another asynchronous HTTP method. |
+
+For example, `gate.Observe(TimeSpan.FromDays(8))` with default options suspends
+the gate. The next `await gate.WaitAsync()` throws before admission. The handler
+still returns the response that caused a suspension.
+
+## Privacy
+
+When a handler call waits, is admitted, and receives a response, the package
+uses KeelMatrix.Telemetry for best-effort activation and periodic heartbeat.
+Gate-only use generates no usage events. Set `KEELMATRIX_NO_TELEMETRY=1` before
+use to opt out. See the [privacy policy](https://github.com/KeelMatrix/HttpCooldown/blob/main/PRIVACY.md).
+
+## License
+
+MIT. See [LICENSE](https://github.com/KeelMatrix/HttpCooldown/blob/main/LICENSE).
+
+See the [repository](https://github.com/KeelMatrix/HttpCooldown) for examples and development instructions.

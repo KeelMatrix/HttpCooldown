@@ -1,0 +1,34 @@
+#nullable enable
+KeelMatrix.HttpCooldown.CooldownGate
+KeelMatrix.HttpCooldown.CooldownGate.CooldownGate(KeelMatrix.HttpCooldown.CooldownOptions! options, System.TimeProvider? timeProvider = null) -> void
+KeelMatrix.HttpCooldown.CooldownGate.GetStatus() -> KeelMatrix.HttpCooldown.CooldownStatus!
+KeelMatrix.HttpCooldown.CooldownGate.Observe(System.Net.Http.HttpResponseMessage! response) -> KeelMatrix.HttpCooldown.CooldownObservation
+KeelMatrix.HttpCooldown.CooldownGate.Observe(System.TimeSpan delay) -> KeelMatrix.HttpCooldown.CooldownObservation
+KeelMatrix.HttpCooldown.CooldownGate.Reset() -> void
+KeelMatrix.HttpCooldown.CooldownGate.WaitAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<KeelMatrix.HttpCooldown.CooldownWaitResult!>
+KeelMatrix.HttpCooldown.CooldownHandler
+KeelMatrix.HttpCooldown.CooldownHandler.CooldownHandler(KeelMatrix.HttpCooldown.CooldownGate! gate) -> void
+KeelMatrix.HttpCooldown.CooldownObservation
+KeelMatrix.HttpCooldown.CooldownObservation.IgnoredStatus = 1 -> KeelMatrix.HttpCooldown.CooldownObservation
+KeelMatrix.HttpCooldown.CooldownObservation.InvalidHeader = 3 -> KeelMatrix.HttpCooldown.CooldownObservation
+KeelMatrix.HttpCooldown.CooldownObservation.MissingHeader = 2 -> KeelMatrix.HttpCooldown.CooldownObservation
+KeelMatrix.HttpCooldown.CooldownObservation.Past = 4 -> KeelMatrix.HttpCooldown.CooldownObservation
+KeelMatrix.HttpCooldown.CooldownObservation.Recorded = 0 -> KeelMatrix.HttpCooldown.CooldownObservation
+KeelMatrix.HttpCooldown.CooldownObservation.Suspended = 5 -> KeelMatrix.HttpCooldown.CooldownObservation
+KeelMatrix.HttpCooldown.CooldownOptions
+KeelMatrix.HttpCooldown.CooldownOptions.CooldownOptions(int maximumWaiters = 256, System.TimeSpan? maximumCooldown = null) -> void
+KeelMatrix.HttpCooldown.CooldownOptions.MaximumCooldown.get -> System.TimeSpan
+KeelMatrix.HttpCooldown.CooldownOptions.MaximumWaiters.get -> int
+KeelMatrix.HttpCooldown.CooldownQueueFullException
+KeelMatrix.HttpCooldown.CooldownState
+KeelMatrix.HttpCooldown.CooldownState.Open = 0 -> KeelMatrix.HttpCooldown.CooldownState
+KeelMatrix.HttpCooldown.CooldownState.Paused = 1 -> KeelMatrix.HttpCooldown.CooldownState
+KeelMatrix.HttpCooldown.CooldownState.Suspended = 2 -> KeelMatrix.HttpCooldown.CooldownState
+KeelMatrix.HttpCooldown.CooldownStatus
+KeelMatrix.HttpCooldown.CooldownStatus.Remaining.get -> System.TimeSpan?
+KeelMatrix.HttpCooldown.CooldownStatus.State.get -> KeelMatrix.HttpCooldown.CooldownState
+KeelMatrix.HttpCooldown.CooldownStatus.WaiterCount.get -> int
+KeelMatrix.HttpCooldown.CooldownSuspendedException
+KeelMatrix.HttpCooldown.CooldownWaitResult
+KeelMatrix.HttpCooldown.CooldownWaitResult.ElapsedWait.get -> System.TimeSpan
+KeelMatrix.HttpCooldown.CooldownWaitResult.Waited.get -> bool

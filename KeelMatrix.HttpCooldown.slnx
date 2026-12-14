@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/KeelMatrix.HttpCooldown/KeelMatrix.HttpCooldown.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/KeelMatrix.HttpCooldown.Tests/KeelMatrix.HttpCooldown.Tests.csproj" />
+  </Folder>
+</Solution>

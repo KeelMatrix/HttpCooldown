@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+env:
+  KEELMATRIX_NO_TELEMETRY: '1'
+
+jobs:
+  validate:
+    name: Validate release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify full CI on the exact tagged commit
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $commit = git rev-parse HEAD
+          $runs = gh run list --repo $env:GITHUB_REPOSITORY --workflow ci.yml --commit $commit --status success --json displayTitle,headSha |
+              ConvertFrom-Json
+          if (!($runs | Where-Object { $_.headSha -ceq $commit -and $_.displayTitle -ceq "CI full / $commit" })) {
+              throw 'A successful full CI run is required on the tagged commit.'
+          }
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Verify tag and package
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./build/Validate.ps1 -Tag $env:GITHUB_REF_NAME -OutputDirectory artifacts/release
+          "version=$($env:GITHUB_REF_NAME.Substring(1))" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nuget-release
+          path: |
+            artifacts/release/KeelMatrix.HttpCooldown.${{ steps.package.outputs.version }}.nupkg
+            artifacts/release/KeelMatrix.HttpCooldown.${{ steps.package.outputs.version }}.snupkg
+          if-no-files-found: error
+
+  publish:
+    name: Publish to NuGet.org
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: nuget-release
+          path: artifacts/release
+      - name: Verify publish inputs
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $entries = @(Get-ChildItem artifacts/release -Force)
+          $package = "KeelMatrix.HttpCooldown.$env:VERSION.nupkg"
+          $symbols = "KeelMatrix.HttpCooldown.$env:VERSION.snupkg"
+          if ($entries.Count -ne 2 -or $package -cnotin $entries.Name -or $symbols -cnotin $entries.Name) {
+              throw 'Expected exactly the validated library and symbols archives.'
+          }
+          if ($entries | Where-Object { $_.PSIsContainer }) { throw 'Expected package files.' }
+      - name: Authenticate to NuGet.org
+        id: nuget
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
+        with:
+          user: dmitriyzen
+      - name: Publish the validated library and symbols
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          NUGET_TEMPORARY_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+        run: |
+          dotnet nuget push "artifacts/release/KeelMatrix.HttpCooldown.$env:VERSION.nupkg" --source https://api.nuget.org/v3/index.json --api-key $env:NUGET_TEMPORARY_KEY
+          exit $LASTEXITCODE

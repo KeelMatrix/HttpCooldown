@@ -1,0 +1,249 @@
+namespace KeelMatrix.HttpCooldown.Tests;
+
+public sealed class GateTests
+{
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(256, true)]
+    [InlineData(4096, true)]
+    [InlineData(4097, false)]
+    public void WaiterLimits(int count, bool valid)
+    {
+        if (valid)
+            Assert.Equal(count, new CooldownOptions(count).MaximumWaiters);
+        else
+            Assert.Throws<ArgumentOutOfRangeException>("maximumWaiters", () => new CooldownOptions(count));
+    }
+
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(TimeSpan.TicksPerDay, true)]
+    [InlineData(7 * TimeSpan.TicksPerDay, true)]
+    [InlineData(7 * TimeSpan.TicksPerDay + 1, false)]
+    public void DurationLimits(long ticks, bool valid)
+    {
+        var duration = TimeSpan.FromTicks(ticks);
+        if (valid)
+            Assert.Equal(duration, new CooldownOptions(maximumCooldown: duration).MaximumCooldown);
+        else
+            Assert.Throws<ArgumentOutOfRangeException>("maximumCooldown", () => new CooldownOptions(maximumCooldown: duration));
+    }
+
+    [Fact]
+    public async Task DefaultsNullArgumentsAndOpenAdmission()
+    {
+        var options = new CooldownOptions();
+        Assert.Equal(256, options.MaximumWaiters);
+        Assert.Equal(TimeSpan.FromDays(1), options.MaximumCooldown);
+        Assert.Throws<ArgumentNullException>("options", () => new CooldownGate(null!));
+        Assert.Throws<ArgumentNullException>("gate", () => new CooldownHandler(null!));
+        var gate = new CooldownGate(options);
+        Assert.Throws<ArgumentNullException>("response", () => gate.Observe(null!));
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => gate.WaitAsync(cancelled.Token).AsTask());
+        CooldownWaitResult result = await gate.WaitAsync();
+        Assert.False(result.Waited);
+        Assert.Equal(TimeSpan.Zero, result.ElapsedWait);
+        AssertStatus(gate, CooldownState.Open, TimeSpan.Zero, 0);
+    }
+
+    [Fact]
+    public async Task MaximumDeadlineSurvivesShorterObservationAndSleeperRechecksExtension()
+    {
+        var clock = new TestClock();
+        var gate = new CooldownGate(new(), clock);
+        gate.Observe(TimeSpan.FromSeconds(1));
+        Task<CooldownWaitResult> waiting = gate.WaitAsync().AsTask();
+        Assert.Equal(1, clock.LiveTimers);
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        gate.Observe(TimeSpan.FromSeconds(30));
+        gate.Observe(TimeSpan.FromSeconds(1));
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        await WaitForCondition(() => clock.TimersCreated == 2 || waiting.IsCompleted);
+        Assert.False(waiting.IsCompleted);
+        Assert.Equal(TimeSpan.FromSeconds(29.5), gate.GetStatus().Remaining);
+        clock.Advance(TimeSpan.FromSeconds(29.5));
+        CooldownWaitResult result = await waiting.WaitAsync(Timeout);
+        Assert.True(result.Waited);
+        Assert.Equal(TimeSpan.FromSeconds(30.5), result.ElapsedWait);
+        AssertStatus(gate, CooldownState.Open, TimeSpan.Zero, 0);
+        Assert.Equal(0, clock.LiveTimers);
+    }
+
+    [Fact]
+    public async Task ExactMaximumQueuesAndOneTickOverSuspendsEvenWithImmediateReset()
+    {
+        var clock = new TestClock();
+        var gate = new CooldownGate(new(1, TimeSpan.FromSeconds(1)), clock);
+        Assert.Equal(CooldownObservation.Recorded, gate.Observe(TimeSpan.FromSeconds(1)));
+        CooldownStatus snapshot = gate.GetStatus();
+        Task<CooldownWaitResult> pending = gate.WaitAsync().AsTask();
+        await Assert.ThrowsAsync<CooldownQueueFullException>(() => gate.WaitAsync().AsTask());
+        AssertStatus(gate, CooldownState.Paused, TimeSpan.FromSeconds(1), 1);
+        Assert.Equal(0, snapshot.WaiterCount);
+
+        Assert.Equal(CooldownObservation.Suspended, gate.Observe(TimeSpan.FromSeconds(1) + TimeSpan.FromTicks(1)));
+        Assert.Equal(CooldownObservation.Suspended, gate.Observe(TimeSpan.Zero));
+        Assert.Equal(CooldownObservation.Suspended, gate.Observe(TimeSpan.FromTicks(1)));
+        Assert.Equal(CooldownObservation.Past, gate.Observe(TimeSpan.FromTicks(-1)));
+        Assert.Null(gate.GetStatus().Remaining);
+        await Assert.ThrowsAsync<CooldownSuspendedException>(() => gate.WaitAsync().AsTask());
+        gate.Reset();
+        await Assert.ThrowsAsync<CooldownSuspendedException>(() => pending.WaitAsync(Timeout));
+        Assert.False((await gate.WaitAsync()).Waited);
+        AssertStatus(gate, CooldownState.Open, TimeSpan.Zero, 0);
+        Assert.Equal(0, clock.LiveTimers);
+    }
+
+    [Theory]
+    [InlineData("expire")]
+    [InlineData("cancel")]
+    [InlineData("reset")]
+    public async Task PositiveTickSchedulesOneMillisecondAndCleansUp(string outcome)
+    {
+        var clock = new TestClock();
+        var gate = new CooldownGate(new(), clock);
+        using var source = new CancellationTokenSource();
+        gate.Observe(TimeSpan.FromTicks(1));
+        Assert.Equal(0, clock.LiveTimers);
+
+        // A timeout bounds the negative control: a zero-delay spin never yields.
+        Task<CooldownWaitResult> waiting = Task.Run(async () => await gate.WaitAsync(source.Token));
+        await WaitForCondition(() => clock.LiveTimers == 1 || waiting.IsCompleted);
+        Assert.False(waiting.IsCompleted);
+        Assert.Equal(TimeSpan.FromMilliseconds(1), clock.LastDueTime);
+
+        if (outcome == "cancel")
+        {
+            source.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(Timeout));
+        }
+        else
+        {
+            if (outcome == "reset")
+                gate.Reset();
+            else
+                clock.Advance(TimeSpan.FromMilliseconds(1));
+
+            CooldownWaitResult result = await waiting.WaitAsync(Timeout);
+            Assert.True(result.Waited);
+            Assert.Equal(outcome == "reset" ? TimeSpan.Zero : TimeSpan.FromMilliseconds(1), result.ElapsedWait);
+        }
+
+        Assert.Equal(0, gate.GetStatus().WaiterCount);
+        Assert.Equal(0, clock.LiveTimers);
+    }
+
+    [Fact]
+    public async Task ConcurrentObservationsPreserveLargestAndSixtyFourWaitersTerminate()
+    {
+        var clock = new TestClock();
+        var gate = new CooldownGate(new(64), clock);
+        gate.Observe(TimeSpan.FromSeconds(1));
+        Task<CooldownWaitResult>[] waiters = Enumerable.Range(0, 64)
+            .Select(_ => gate.WaitAsync().AsTask()).ToArray();
+        await Task.WhenAll(Enumerable.Range(1, 64)
+            .Select(seconds => Task.Run(() => gate.Observe(TimeSpan.FromSeconds(seconds))))).WaitAsync(Timeout);
+        AssertStatus(gate, CooldownState.Paused, TimeSpan.FromSeconds(64), 64);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.All(waiters, w => Assert.False(w.IsCompleted));
+        clock.Advance(TimeSpan.FromSeconds(63));
+        Assert.All(await Task.WhenAll(waiters).WaitAsync(Timeout), result => Assert.True(result.Waited));
+        AssertStatus(gate, CooldownState.Open, TimeSpan.Zero, 0);
+        Assert.Equal(0, clock.LiveTimers);
+    }
+
+    [Fact]
+    public async Task MaximumCapacityCancellationExpansionAndExpiryReleaseAllResources()
+    {
+        var clock = new TestClock();
+        var gate = new CooldownGate(new(4096), clock);
+        using var source = new CancellationTokenSource();
+        gate.Observe(TimeSpan.FromSeconds(10));
+        Task<CooldownWaitResult>[] waiters = Enumerable.Range(0, 4096)
+            .Select(index => gate.WaitAsync(index % 2 == 0 ? source.Token : default).AsTask()).ToArray();
+        await Assert.ThrowsAsync<CooldownQueueFullException>(() => gate.WaitAsync().AsTask());
+        Assert.Equal(4096, clock.LiveTimers);
+        gate.Observe(TimeSpan.FromSeconds(20));
+        source.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Task.WhenAll(waiters.Where((_, index) => index % 2 == 0)).WaitAsync(Timeout));
+        Assert.Equal(2048, gate.GetStatus().WaiterCount);
+        Assert.Equal(2048, clock.LiveTimers);
+        Task<CooldownWaitResult> replacement = gate.WaitAsync().AsTask();
+        clock.Advance(TimeSpan.FromSeconds(20));
+
+        await Task.WhenAll(waiters.Where((_, index) => index % 2 != 0).Append(replacement)).WaitAsync(Timeout);
+        AssertStatus(gate, CooldownState.Open, TimeSpan.Zero, 0);
+        Assert.Equal(0, clock.LiveTimers);
+    }
+
+    [Fact]
+    public async Task TimerFailurePropagatesAndReleasesSlot()
+    {
+        var clock = new TestClock { FailTimer = true };
+        var gate = new CooldownGate(new(1), clock);
+        gate.Observe(TimeSpan.FromSeconds(1));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => gate.WaitAsync().AsTask());
+        Assert.Equal(0, gate.GetStatus().WaiterCount);
+        clock.FailTimer = false;
+        Task<CooldownWaitResult> waiting = gate.WaitAsync().AsTask();
+        gate.Reset();
+        Assert.True((await waiting.WaitAsync(Timeout)).Waited);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancellationRacesOverrideAndExpiryWithoutLeakingSlots(bool suspend)
+    {
+        for (int iteration = 0; iteration < 32; iteration++)
+        {
+            var clock = new TestClock();
+            var gate = new CooldownGate(new(1), clock);
+            using var source = new CancellationTokenSource();
+            gate.Observe(TimeSpan.FromMilliseconds(1));
+            Task<CooldownWaitResult> waiting = gate.WaitAsync(source.Token).AsTask();
+            await Task.WhenAll(Task.Run(source.Cancel), Task.Run(() =>
+            {
+                if (suspend)
+                    gate.Observe(TimeSpan.FromDays(2));
+                gate.Reset();
+            }), Task.Run(() => clock.Advance(TimeSpan.FromMilliseconds(1)))).WaitAsync(Timeout);
+            try
+            {
+                Assert.True((await waiting.WaitAsync(Timeout)).Waited);
+            }
+            catch (Exception error) when (error is OperationCanceledException or CooldownSuspendedException)
+            {
+                Assert.True(source.IsCancellationRequested || suspend);
+            }
+
+            AssertStatus(gate, CooldownState.Open, TimeSpan.Zero, 0);
+            Assert.Equal(0, clock.LiveTimers);
+        }
+    }
+
+    private static async Task WaitForCondition(Func<bool> ready)
+    {
+        using var deadline = new CancellationTokenSource(Timeout);
+        while (!ready())
+            await Task.Delay(1, deadline.Token);
+    }
+
+    private static void AssertStatus(CooldownGate gate, CooldownState state, TimeSpan? remaining, int waiters)
+    {
+        CooldownStatus status = gate.GetStatus();
+        Assert.Equal(state, status.State);
+        Assert.Equal(remaining, status.Remaining);
+        Assert.Equal(waiters, status.WaiterCount);
+    }
+}
