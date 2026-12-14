@@ -102,6 +102,10 @@ When a handler call waits, is admitted, and receives an inner response before
 cancellation at the handler boundary, it uses KeelMatrix.Telemetry for
 best-effort activation and periodic heartbeat. HTTP error responses can qualify.
 Later response observation or caller-side buffering does not change eligibility.
+The package requires KeelMatrix.Telemetry 0.1.2 or later within the 0.1 series.
+Usage reports exclude caller request data and trace context. When the host
+enables .NET HTTP tracing, the shared transport can generate its own trace ID
+for a usage request.
 Gate-only use generates no usage events. Set `KEELMATRIX_NO_TELEMETRY=1` before
 use to opt out. See the [privacy policy](https://github.com/KeelMatrix/HttpCooldown/blob/main/PRIVACY.md).
 

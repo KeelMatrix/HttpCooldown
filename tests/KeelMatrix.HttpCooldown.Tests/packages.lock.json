@@ -102,14 +102,14 @@
       "keelmatrix.httpcooldown": {
         "type": "Project",
         "dependencies": {
-          "KeelMatrix.Telemetry": "[0.1.1, 0.1.1]"
+          "KeelMatrix.Telemetry": "[0.1.2, 0.2.0)"
         }
       },
       "KeelMatrix.Telemetry": {
         "type": "CentralTransitive",
-        "requested": "[0.1.1, 0.1.1]",
-        "resolved": "0.1.1",
-        "contentHash": "BykSf6vn80/TIiWQxMhj2GtCXM3N91G+SdmKiS3AQeVBm44zfz/y7YrBRctkJYKk9rQWe5X4p/2DQpwKOrNumA=="
+        "requested": "[0.1.2, 0.2.0)",
+        "resolved": "0.1.2",
+        "contentHash": "r7V9jrfsoK8fjah4G6TCdcpMfuEVtGmDKB4VMfzvgLpqhftMJ8Akyq3TkjKdAxrBTfNeoYIfb0gtkTPQLS3plA=="
       }
     }
   }

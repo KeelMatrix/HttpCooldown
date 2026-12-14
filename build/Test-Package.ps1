@@ -67,7 +67,7 @@ try {
     $dependencies = @($groups[0].dependency)
     if ($groups.Count -ne 1 -or $groups[0].targetFramework -cne $Metadata.TargetFramework -or
         $dependencies.Count -ne 1 -or $dependencies[0].id -cne 'KeelMatrix.Telemetry' -or
-        $dependencies[0].version -cnotin @('[0.1.1]', '[0.1.1, 0.1.1]')) {
+        $dependencies[0].version -cnotin @('[0.1.2,0.2.0)', '[0.1.2, 0.2.0)')) {
         throw 'Unexpected package dependency graph.'
     }
 

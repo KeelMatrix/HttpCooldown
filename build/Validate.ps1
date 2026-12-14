@@ -146,6 +146,9 @@ $escapedFeed = [Security.SecurityElement]::Escape($feed)
 '<Project />' | Set-Content -LiteralPath (Join-Path $consumer 'Directory.Build.props')
 '<Project />' | Set-Content -LiteralPath (Join-Path $consumer 'Directory.Build.targets')
 '<Project />' | Set-Content -LiteralPath (Join-Path $consumer 'Directory.Packages.props')
+$lockPath = Join-Path (Split-Path -Parent $project) 'packages.lock.json'
+$libraryLock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json -AsHashtable
+$lockedVersion = $libraryLock.dependencies[$metadata.TargetFramework]['KeelMatrix.Telemetry'].resolved
 Push-Location $consumer
 try {
     dotnet restore SharedPool.csproj --configfile NuGet.config --packages $consumerPackages --no-http-cache
@@ -153,6 +156,10 @@ try {
     $builtArchive = Join-Path $feed "$($metadata.PackageId).$($metadata.PackageVersion).nupkg"
     if ((Get-FileHash $consumerArchive).Hash -cne (Get-FileHash $builtArchive).Hash) {
         throw 'The consumer did not restore the exact candidate archive.'
+    }
+    $consumerAssets = Get-Content -LiteralPath 'obj/project.assets.json' -Raw | ConvertFrom-Json -AsHashtable
+    if (!$lockedVersion -or !$consumerAssets.libraries.Contains("KeelMatrix.Telemetry/$lockedVersion")) {
+        throw "The clean consumer did not resolve the tested KeelMatrix.Telemetry version ($lockedVersion)."
     }
     dotnet run --project SharedPool.csproj -c Release --no-restore
 } finally { Pop-Location }

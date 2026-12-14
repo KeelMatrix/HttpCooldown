@@ -18,10 +18,11 @@ HttpCooldown gives the shared client the product identity `httpcooldown` and
 the assembly for its version. It passes neither request nor response data as
 telemetry fields. This includes URLs, credentials, headers, bodies, pool
 identifiers, delays, and status codes. The background worker starts without
-the calling request's execution context. The shared transport uses .NET's
-default HTTP tracing configuration.
+the calling request's execution context. Usage requests exclude caller trace
+IDs, trace state, and baggage. When the host enables .NET HTTP tracing, the
+shared transport can generate its own trace ID for a usage request.
 The shared client can send usage metadata and keep local state as described in
-[KeelMatrix.Telemetry's privacy policy](https://github.com/KeelMatrix/Telemetry/blob/5b580fcbdb25c900a2d9d1aaee621ef4e89904c1/PRIVACY.md).
+[KeelMatrix.Telemetry's privacy policy](https://github.com/KeelMatrix/Telemetry/blob/78786f1e612663d7376f9ea254940a4ff0e457be/PRIVACY.md).
 
 Set `KEELMATRIX_NO_TELEMETRY=1` before starting the process to opt out. Admission
 and HTTP response handling continue if usage reporting fails.

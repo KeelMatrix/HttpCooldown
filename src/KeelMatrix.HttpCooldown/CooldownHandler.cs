@@ -32,6 +32,10 @@ public sealed class CooldownHandler : DelegatingHandler
     /// <remarks>
     /// Usage reporting applies when the call waited and the inner handler returned a response before cancellation
     /// was observed at response receipt. Later observation or caller-side buffering cannot change that eligibility.
+    /// <para>
+    /// Usage reports exclude caller request data and trace context. When the host enables .NET HTTP tracing, the
+    /// shared telemetry transport can generate its own trace ID for a usage request.
+    /// </para>
     /// </remarks>
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {

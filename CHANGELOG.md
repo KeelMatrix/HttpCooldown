@@ -13,3 +13,5 @@ This changelog records user-facing changes to KeelMatrix.HttpCooldown.
 - Support asynchronous .NET 10 HTTP pipelines with one inner send per admission.
 - Use shared KeelMatrix.Telemetry for waited calls that receive an inner response
   before cancellation at the handler boundary.
+- Accept KeelMatrix.Telemetry 0.1.2 and later 0.1.x versions so applications
+  can share a compatible dependency with other packages.
