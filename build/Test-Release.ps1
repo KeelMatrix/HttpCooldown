@@ -75,7 +75,9 @@ $stateLead = "(?:$copula )?$adverbs"
 $nuget = 'NuGet(?:\.org)?'
 $approvalModifiers = '(?:(?:the|its|final|founder|release) )*'
 $approval = '(?:approval|review|confirmation)'
-$topic = "(?:$publicationTopic|$nuget (?:availability|$approval))"
+$approvalTopic = "$approvalModifiers$nuget $approval"
+$approved = '(?:approved|granted)'
+$topic = "(?:$publicationTopic|$nuget availability|$approvalTopic)"
 $availability = '(?:published|released|(?:made )?available)'
 $nugetPlace = " (?:on|from|to) $nuget"
 $calendarDate = '[0-9]{4}-[0-9]{2}-[0-9]{2}'
@@ -94,164 +96,234 @@ $publicationPending = @(
     "${stateLead}unavailable$nugetPlace(?: yet)?"
     "${stateLead}(?:awaiting|pending|upcoming|scheduled for|planned for) $publicationArticle$publicationTopic"
     "$approvalLead$approvalModifiers$nuget $approval(?: (?:for|of) (?<qualified>.+))?"
-    "$publicationArticle$approvalModifiers$nuget $approval(?: (?:for|of) (?<qualified>.+?))? ${stateLead}(?:$deferred|$unknown)"
 ) -join '|'
 $statePending = @(
     "$approvalLead$approvalModifiers$approval"
-    "$approvalModifiers$approval ${stateLead}(?:pending|deferred|$unknown)"
     "${stateLead}$deferred(?: (?:for|on|until|at|as) .+)?"
     "${stateLead}(?:unavailable|available soon|$unknown)"
     "${negated}(?:$availability|confirmed|finalized)(?:$nugetPlace)?(?: yet)?"
     "$future$availability(?:$nugetPlace)?(?: yet)?"
+    "(?:$negated|$future)$approved(?: yet)?"
 ) -join '|'
 $publicationAffirmative = "${stateLead}(?:(?:published|released)(?:$nugetPlace)?|(?:made )?available$nugetPlace)(?: (?:on |as of )?$calendarDate)?"
 $stateAffirmative = "${stateLead}(?:available|live|complete|completed)(?: (?:on |as of )?$calendarDate)?"
-$publicationClause = "^(?:(?<subject>.+?) )??(?:(?<publicationPending>$publicationPending)|$statePending|(?<publicationAffirmative>$publicationAffirmative)|(?<stateAffirmative>$stateAffirmative))$"
+$approvalAffirmative = "${stateLead}$approved(?: (?:on |as of )?$calendarDate)?"
+$publicationClause = "^(?:(?<subject>.+?) )??(?:(?<publicationPending>$publicationPending)|$statePending|(?<publicationAffirmative>$publicationAffirmative)|(?<stateAffirmative>$stateAffirmative)|(?<approvalAffirmative>$approvalAffirmative))$"
 $timePrefix = "^(?:(?:(?:as of (?:today|now|$calendarDate|$englishDate)|at (?:present|this time|the moment)|for now|currently|presently|today),? |as of [^,]+, (?:[0-9]{4}, )?))+"
+$labelSeparator = '\s*[:–—]\s*| - '
+$clauseSeparator = ', *(?:(?:and|or|but|whereas|while) )?| (?:and|or|but|whereas) '
 $memberSeparator = ', *(?:(?:and|or) )?| (?:and|or) | */ *'
+$unqualifiedRelease = "$publicationArticle(?:target )?(?:$nuget )?(?:package|version)"
+$neutralSubjectPattern = "(?:${publicationArticle}(?:status|availability)|$approvalModifiers$approval(?: status)?|$unqualifiedRelease)"
 $memberPattern = @(
     "$publicationArticle$versionSelection of (?:package )?(?<package>$packageName)"
     "$publicationArticle$versionSelection"
     "$publicationArticle(?:package )?(?<package>$packageName) $versionSelection"
+    "$publicationArticle(?:package )(?<package>$packageName)"
     "(?<package>$packageName)"
 ) -join '|'
 
-function Read-PublicationScope([string]$Text, [string]$DefaultPackage) {
+function Read-PublicationScope([string]$Text) {
     $group = $Text -replace ' status$', ''
-    if (!$group -or $group -match '^(?:status|availability)$') { return }
-    if ($group -match "^$publicationArticle$topic$") {
-        return @{ Topic = $true; References = @(); Partial = $false }
+    if (!$group -or $group -match "^$neutralSubjectPattern$") { return }
+
+    $hasTopic = $group -match "^$publicationArticle$topic$"
+    $isApproval = $hasTopic -and $group -match "^$publicationArticle$approvalTopic$"
+    if ($hasTopic) {
+        return @{ Topic = $hasTopic; Approval = $isApproval; Members = @() }
     }
 
-    $explicitTopic = $group -match "^$publicationArticle$topic(?: status)? (?:of|for) (?<group>.+)$" -or
-        $group -match "^(?<group>.+?)(?:'s)? $topic$"
-    if ($explicitTopic) { $group = $Matches.group }
-    if ($group -match "^$publicationArticle(?:target )?(?:$nuget )?(?:package|version)$") {
-        return @{ Topic = $explicitTopic; References = @(); Partial = $false }
-    }
-
-    $owner = $DefaultPackage
-    $partial = $false
-    $hasMember = $false
-    $references = @(foreach ($member in ($group -split $memberSeparator)) {
-        if ($member -notmatch "^(?:$memberPattern)$") {
-            # An unreadable member may switch owners. Preserve known references
-            # and leave bare versions unbound until the next explicit owner.
-            $partial = $true
-            $owner = $null
-            continue
+    if ($group -match "^$publicationArticle(?<topic>$topic)(?: status)? (?:of|for) (?<group>.+)$" -or
+        $group -match "^(?<group>.+?)(?:'s)? (?<topic>$topic)$") {
+        $hasTopic = $true
+        $matchedTopic, $group = $Matches.topic, $Matches.group
+        $isApproval = $matchedTopic -match "^$approvalTopic$"
+        if ($group -match "^$unqualifiedRelease$") {
+            return @{ Topic = $true; Approval = $isApproval; Members = @() }
         }
+    }
 
-        $hasMember = $true
-        if ($Matches.package) {
-            $owner = if ($Matches.package -in @('KeelMatrix.HttpCooldown', 'HttpCooldown', 'package', 'release')) {
-                'HttpCooldown'
+    $pieces = @($group -split $memberSeparator)
+    # A generic label or subject cannot name a package by looking like one word.
+    # A reference group, package introducer, version or qualified ID can do so.
+    $allowBarePackage = $hasTopic -or ($pieces.Count -gt 1 -and $group -match "\b(?:HttpCooldown|$versionToken)\b")
+    $members = @(foreach ($piece in $pieces) {
+        if ($piece -match "^(?:$memberPattern)$") {
+            $owner, $number = $Matches.package, $Matches.number
+            if ($owner -in @('KeelMatrix.HttpCooldown', 'HttpCooldown', 'package', 'release')) {
+                @{ Package = 'HttpCooldown'; Version = $number }
+            } elseif (!$owner -and $number) {
+                @{ Version = $number }
+            } elseif ($number -or $allowBarePackage -or $owner -like '*.*' -or $piece -match "^${publicationArticle}package ") {
+                @{ Package = $owner.ToLowerInvariant(); Version = $number }
             } else {
-                $Matches.package.ToLowerInvariant()
+                @{ Unreadable = $true }
             }
-        }
-        if ($owner) {
-            @{ Package = $owner; Version = $Matches.number }
         } else {
-            $partial = $true
+            @{ Unreadable = $true }
         }
     })
-    if ($explicitTopic -or $hasMember) {
-        return @{ Topic = $explicitTopic; References = $references; Partial = $partial }
+    if ($hasTopic -or ($members | Where-Object { !$_.Unreadable })) {
+        return @{ Topic = $hasTopic; Approval = $isApproval; Members = $members }
     }
 }
 
-function Get-ScopeOwner($Scope, [string]$DefaultPackage) {
-    $owners = @($Scope.References.Package | Select-Object -Unique)
-    if (!$owners.Count) { return $DefaultPackage }
-    if ($owners.Count -eq 1 -and !$Scope.Partial) { return $owners[0] }
-}
+function Read-PublicationClause([string]$Text) {
+    $parts = @($Text -split $labelSeparator)
+    $scopes = [Collections.Generic.List[hashtable]]::new()
+    $statuses = [Collections.Generic.List[string]]::new()
+    $cue = $approvalContext = $hasSubject = $complete = $openReferences = $false
 
-function Read-PublicationStatement([string]$Text, [string]$Version) {
-    $value = ($Text -replace $timePrefix, '' -replace '[.!?]+$', '').Trim()
-    $labelScope = $null
-    $defaultPackage = 'HttpCooldown'
-    if ($value -match '^(?<label>.+?)(?:\s*[:–—]\s*| - )(?<value>.+)$') {
-        $label, $labelledValue = $Matches.label, $Matches.value
-        $labelScope = Read-PublicationScope $label $defaultPackage
-        if ($labelScope -or $label -match '^(?:status|availability)$') {
-            $value = $labelledValue -replace $timePrefix, ''
-            $defaultPackage = Get-ScopeOwner $labelScope $defaultPackage
+    foreach ($part in $parts) {
+        $text = ($part -replace $timePrefix, '' -replace '[.!?]+$', '').Trim()
+        $subject = $text
+        $state = $qualified = $null
+        $publicationPredicate = $false
+        if ($text -match $publicationClause) {
+            $subject, $qualified = $Matches.subject, $Matches.qualified
+            $publicationPredicate = [bool]($Matches.publicationPending -or $Matches.publicationAffirmative)
+            $state = if ($Matches.approvalAffirmative) { 'Approved' }
+                elseif ($Matches.publicationAffirmative -or $Matches.stateAffirmative) { 'Finalized' }
+                else { 'Pending' }
+        } elseif ($text -match "^(?:(?<subject>.+?) )?$copula .+$") {
+            $subject = $Matches.subject
+            $state = 'Unknown'
+        }
+
+        $scope = Read-PublicationScope $subject
+        $qualification = Read-PublicationScope $qualified
+        $neutralSubject = !$subject -or $subject -match "^$neutralSubjectPattern$"
+
+        if ($scope) { $scopes.Add($scope) }
+        if ($qualification) { $scopes.Add($qualification) }
+        $approvalContext = $approvalContext -or $scope.Approval -or
+            ($neutralSubject -and ($subject -match "^$approvalModifiers$approval\b")) -or
+            ($publicationPredicate -and ($text -match "\b$nuget $approval\b"))
+        $cue = $cue -or $scope.Topic -or $publicationPredicate
+        $hasSubject = $hasSubject -or $scope -or $qualification -or ($state -and !$neutralSubject)
+        $complete = $complete -or [bool]$state
+        $openReferences = [bool]($qualified -or (!$state -and $scope.Members.Count))
+
+        # Generic request predicates only have meaning for their own subject.
+        if ($state -and ($scope -or $neutralSubject -or $publicationPredicate)) {
+            $statuses.Add($state)
         }
     }
-
-    $subject = $qualified = ''
-    $state = 'Unknown'
-    $explicitPredicate = $false
-    if ($value -match $publicationClause) {
-        $subject, $qualified = $Matches.subject, $Matches.qualified
-        $state = if ($Matches.publicationAffirmative -or $Matches.stateAffirmative) { 'Finalized' } else { 'Pending' }
-        $explicitPredicate = [bool]($Matches.publicationPending -or $Matches.publicationAffirmative)
-    } elseif ($value -match "^(?<subject>.+?) $copula .+$") {
-        $subject = $Matches.subject
+    # A publication label with prose in its value can still have an unknown state.
+    if (!$complete -and $parts.Count -gt 1 -and $cue -and !$openReferences) {
+        $statuses.Add('Unknown')
+        $complete = $true
     }
 
-    $subjectScope = Read-PublicationScope $subject $defaultPackage
-    $qualifiedScope = Read-PublicationScope $qualified (Get-ScopeOwner $subjectScope $defaultPackage)
-    $labelReferences = @($labelScope.References | Where-Object { $_ })
-    $valueReferences = @((@($subjectScope.References) + @($qualifiedScope.References)) | Where-Object { $_ })
-    $references = $labelReferences + $valueReferences
-    $hasTopic = $labelScope.Topic -or $subjectScope.Topic -or $explicitPredicate
-    $hasVersion = [bool]($valueReferences | Where-Object Version)
-    if (!$subject -and $state -ne 'Unknown') {
-        $hasVersion = $hasVersion -or [bool]($labelReferences | Where-Object Version)
+    return @{
+        Scopes = $scopes.ToArray()
+        Statuses = $statuses.ToArray()
+        Cue = $cue
+        Approval = $approvalContext
+        HasSubject = $hasSubject
+        Complete = $complete
+        OpenReferences = $openReferences
     }
+}
 
-    $result = @{
-        Complete = $state -ne 'Unknown' -or ($subject -and ($hasTopic -or $hasVersion))
-        QualifiedPredicate = [bool]$qualified
-        BlocksRelease = $false
-    }
-    if (!$hasTopic -and !$hasVersion) { return $result }
-
-    $packageReferences = @($references | Where-Object Package -CEQ 'HttpCooldown')
-    $versions = @($packageReferences | Where-Object Version | ForEach-Object { $_.Version })
-    # A versioned reference narrows the package. An unqualified publication
-    # topic defaults to the release being validated.
-    $applies = if ($versions.Count) { $Version -cin $versions } else { !$references.Count -or $packageReferences.Count -gt 0 }
-    if (!$applies) { return $result }
-
-    $result.BlocksRelease = $state -ne 'Finalized' -or $labelScope.Partial -or $subjectScope.Partial -or $qualifiedScope.Partial
-    if (!$result.BlocksRelease -and $labelReferences -and $valueReferences) {
-        $otherReferences = @($references | Where-Object {
-            $_.Package -cne 'HttpCooldown' -or ($_.Version -and $_.Version -cne $Version)
+function Resolve-PublicationScopes([hashtable[]]$Scopes) {
+    foreach ($scope in $Scopes) {
+        $otherMembers = @($Scopes | Where-Object { ![object]::ReferenceEquals($_, $scope) } | ForEach-Object { $_.Members })
+        $otherOwners = @($otherMembers | Where-Object Package | ForEach-Object Package | Sort-Object -Unique)
+        $ownerUncertain = [bool]($otherMembers | Where-Object Unreadable)
+        $owner = if (!$ownerUncertain) {
+            if (!$otherOwners.Count) { 'HttpCooldown' } elseif ($otherOwners.Count -eq 1) { $otherOwners[0] }
+        }
+        $partial = $false
+        $unboundVersions = [Collections.Generic.List[string]]::new()
+        $references = @(foreach ($member in $scope.Members) {
+            if ($member.Unreadable) {
+                $partial = $true
+                $owner = $null
+            } else {
+                if ($member.Package) { $owner = $member.Package }
+                if ($owner) {
+                    @{ Package = $owner; Version = $member.Version }
+                } elseif ($partial -or $ownerUncertain -or 'HttpCooldown' -cin $otherOwners) {
+                    $unboundVersions.Add($member.Version)
+                }
+            }
         })
-        $labelKeys = @($labelReferences | ForEach-Object { "$($_.Package) $($_.Version)" } | Sort-Object -Unique)
-        $valueKeys = @($valueReferences | ForEach-Object { "$($_.Package) $($_.Version)" } | Sort-Object -Unique)
-        $result.BlocksRelease = $otherReferences -and (Compare-Object $labelKeys $valueKeys -CaseSensitive)
+        @{
+            References = $references
+            Partial = $partial -or $unboundVersions.Count -gt 0
+            UnboundVersions = $unboundVersions.ToArray()
+        }
     }
-    return $result
+}
+
+function Test-PublicationClause($Clause, [string]$Version) {
+    if (!$Clause.Statuses.Count) { return $false }
+
+    $scopes = @(Resolve-PublicationScopes $Clause.Scopes)
+    $references = @($scopes | ForEach-Object { $_.References })
+    $unbound = @($scopes | ForEach-Object { $_.UnboundVersions })
+    if (!$Clause.Cue -and !($references | Where-Object Version) -and !$unbound.Count) { return $false }
+
+    $target = @($references | Where-Object Package -CEQ 'HttpCooldown')
+    $versions = @($target | Where-Object Version | ForEach-Object Version)
+    $applies = $Version -cin $unbound -or $Version -cin $versions -or
+        (!$versions.Count -and ($target.Count -gt 0 -or !$references.Count))
+    if (!$applies) { return $false }
+    if ($Clause.Statuses -contains 'Pending' -or $Clause.Statuses -contains 'Unknown' -or
+        ($Clause.Statuses -contains 'Approved' -and !$Clause.Approval) -or ($scopes | Where-Object Partial)) {
+        return $true
+    }
+
+    # Compare independently supplied groups. A package-only reference can be
+    # narrowed to a version. Exact references from either side remain evidence.
+    foreach ($scope in $scopes) {
+        foreach ($reference in $scope.References) {
+            foreach ($other in $scopes | Where-Object { $_.References.Count -gt 0 }) {
+                $agree = $other.References | Where-Object {
+                    $_.Package -ceq $reference.Package -and
+                    (!$_.Version -or !$reference.Version -or $_.Version -ceq $reference.Version)
+                }
+                if (!$agree) { return $true }
+            }
+        }
+    }
+    return $false
 }
 
 function Test-PrePublicationText([string[]]$Prose, [string]$Version) {
     if (Test-DevelopmentMarker $Prose) { return $true }
 
     foreach ($block in $Prose) {
-        foreach ($sentence in ($block -split '(?<=[.!?]) |; *|,? (?:but|whereas) |, while ')) {
-            $start = 0
-            foreach ($separator in [regex]::Matches($sentence, ',? (?:and|or) ', 'IgnoreCase')) {
-                $left = Read-PublicationStatement ($sentence.Substring($start, $separator.Index - $start)) $Version
-                if (!$left.Complete) { continue }
+        foreach ($sentence in ($block -split '(?<=[.!?]) |; *')) {
+            $sentence = $sentence -replace "(?<lead>^|$labelSeparator|$clauseSeparator)$($timePrefix.Substring(1))", '${lead}'
+            $fragments = @($sentence -split "($clauseSeparator)")
+            $text = $fragments[0]
+            $subject = $null
+            for ($i = 1; $i -le $fragments.Count; $i += 2) {
+                $clause = Read-PublicationClause $text
+                # A completed predicate can still end in a reference list.
+                # Keep collecting members until a following assertion starts.
+                if ($i -lt $fragments.Count -and (!$clause.Complete -or
+                    ($clause.OpenReferences -and !(Read-PublicationClause $fragments[$i + 1]).Complete))) {
+                    $text += $fragments[$i] + $fragments[$i + 1]
+                    continue
+                }
 
-                # An approval predicate can end with its own reference group.
-                # Split there only when the right side also has a predicate.
-                $next = $separator.Index + $separator.Length
-                if ($left.QualifiedPredicate -and
-                    !(Read-PublicationStatement ($sentence.Substring($next)) $Version).Complete) { continue }
-
-                if ($left.BlocksRelease) { return $true }
-                $start = $next
+                if (!$clause.HasSubject -and $subject) {
+                    $clause.Scopes = $subject.Scopes
+                    $clause.Cue = $clause.Cue -or $subject.Cue
+                    $clause.Approval = $clause.Approval -or $subject.Approval
+                }
+                if (Test-PublicationClause $clause $Version) { return $true }
+                $subject = $clause
+                if ($i -lt $fragments.Count) { $text = $fragments[$i + 1] }
             }
-            if ((Read-PublicationStatement ($sentence.Substring($start)) $Version).BlocksRelease) { return $true }
         }
     }
     return $false
 }
+
 
 function Assert-Readme([string]$Readme, [string]$Version) {
     $document = Get-MarkdownDocument $Readme
@@ -499,7 +571,8 @@ if ($SelfTest) {
         Copy-Item -LiteralPath $PSCommandPath -Destination $validator
 
         function Assert-Fixture([string]$FixtureTag, [string]$Log, [string]$Root, [string]$Packed,
-            [string]$Api = '#nullable enable', [string]$FixtureVersion = '0.1.0', [switch]$Valid) {
+            [string]$Api = '#nullable enable', [string]$FixtureVersion = '0.1.0', [switch]$Valid,
+            [string]$FailureMessage) {
             Set-Content -LiteralPath (Join-Path $fixture.FullName 'CHANGELOG.md') -Value $Log
             Set-Content -LiteralPath (Join-Path $fixture.FullName 'README.md') -Value $Root
             Set-Content -LiteralPath (Join-Path $project.FullName 'README.md') -Value $Packed
@@ -517,16 +590,20 @@ if ($SelfTest) {
                 if ($output.Count -ne 1 -or $output[0] -cne $FixtureVersion) { throw 'Expected the validated version.' }
             } elseif (!$failure -or $output.Count) {
                 throw "The release guard accepted a negative control or emitted a version before validation. Tag: $FixtureTag; input: $Log $Root $Packed"
+            } elseif ($FailureMessage -and $failure.Exception.Message -cne $FailureMessage) {
+                throw "Unexpected release guard failure for input $Log $Root $Packed. Error: $failure"
             }
         }
 
         function Assert-PublicationFixture([string]$Statement, [switch]$Valid) {
             $purpose = $good.Replace('This changelog records user-facing changes.', $Statement)
             $bullet = '- ' + ($Statement -replace "`n", "`n  ")
-            Assert-Fixture 'v0.1.0' $purpose $readme $readme -Valid:$Valid
-            Assert-Fixture 'v0.1.0' "$good`n$bullet" $readme $readme -Valid:$Valid
-            Assert-Fixture 'v0.1.0' $good "$readme`n`n$Statement" $readme -Valid:$Valid
-            Assert-Fixture 'v0.1.0' $good $readme "$readme`n`n$Statement" -Valid:$Valid
+            $logFailure = 'The first-release changelog needs finalized release notes.'
+            $readmeFailure = 'Both READMEs must be free of pre-publication markers.'
+            Assert-Fixture 'v0.1.0' $purpose $readme $readme -Valid:$Valid -FailureMessage $logFailure
+            Assert-Fixture 'v0.1.0' "$good`n$bullet" $readme $readme -Valid:$Valid -FailureMessage $logFailure
+            Assert-Fixture 'v0.1.0' $good "$readme`n`n$Statement" $readme -Valid:$Valid -FailureMessage $readmeFailure
+            Assert-Fixture 'v0.1.0' $good $readme "$readme`n`n$Statement" -Valid:$Valid -FailureMessage $readmeFailure
         }
 
         Assert-Fixture 'v0.1.0' $good $readme $readme -Valid
@@ -719,6 +796,57 @@ if ($SelfTest) {
                 'Publication of HttpCooldown v0.1.0-preview-rc.1+build-id.1 is pending.'
             )) {
             Assert-PublicationFixture $status -Valid
+        }
+
+        # Each row states whether the same rendered assertion can reach version output.
+        $clauseCases = [ordered]@{
+            'Pending NuGet approval: HttpCooldown v0.1.0.' = $false
+            'Pending NuGet approval: HttpCooldown v0.1.1.' = $true
+            'Pending NuGet approval: 7Zip4PowerShell v0.1.0.' = $true
+            'Note: Awaiting NuGet approval.' = $false
+            'Update: NuGet approval for version v0.1.0 is pending.' = $false
+            'Update: NuGet approval for version v0.1.1 is pending.' = $true
+            'Note: Pending NuGet approval: version v0.1.0.' = $false
+            'Update: version v0.1.0: Awaiting NuGet approval.' = $false
+            'Update: version v0.1.0: NuGet approval for Other.Package is pending.' = $true
+            'NuGet approval for Other.Package: version v0.1.0 is pending.' = $true
+            'NuGet approval for HttpCooldown: version v0.1.0 is pending.' = $false
+            'HttpCooldown v0.1.0: Status is unclear.' = $false
+            'HttpCooldown v0.1.0: the status remains under discussion.' = $false
+            'HttpCooldown v0.1.1: Status is unclear.' = $true
+            'Other.Package v0.1.0: Status is unclear.' = $true
+            'Note: HttpCooldown v0.1.0: requests remain temporarily deferred.' = $true
+            'Note: As of December 14, 2026, Awaiting NuGet approval.' = $false
+            'Pending NuGet approval: Other.Package v0.1.0, HttpCooldown v0.1.0.' = $false
+            'Pending NuGet approval: Other.Package v0.1.0, v0.1.1.' = $true
+            'Pending NuGet approval: Other.Package v0.1.1, the unnamed provider, version v0.1.0.' = $false
+            'Publication of Other.Package v0.1.1 and the unnamed provider: version v0.1.0 is published.' = $false
+            'Publication of HttpCooldown v0.1.0 is pending, 7Zip4PowerShell v0.1.0 is published.' = $false
+            '7Zip4PowerShell v0.1.0 is published, Publication of HttpCooldown v0.1.0 is pending.' = $false
+            'Publication of HttpCooldown v0.1.0 is live, 7Zip4PowerShell v0.1.0 is pending.' = $true
+            'Publication of 7Zip4PowerShell v0.1.0 is pending, HttpCooldown v0.1.0 is published.' = $true
+            'Awaiting NuGet approval for Other.Package v0.1.0, HttpCooldown v0.1.0 is published.' = $true
+            'Awaiting NuGet approval for HttpCooldown v0.1.0, Other.Package v0.1.0 is published.' = $false
+            'Publication for HttpCooldown v0.1.0 is live but remains deferred.' = $false
+            'Publication for HttpCooldown v0.1.0 is deferred but is live.' = $false
+            'HttpCooldown v0.1.0 is published, and its status remains unclear.' = $false
+            'HttpCooldown v0.1.0 is published but the requests are pending.' = $true
+            'Other.Package v0.1.0 is published but remains deferred.' = $true
+            'HttpCooldown v0.1.0 is published but Other.Package v0.1.0 remains deferred.' = $true
+            'Publication of HttpCooldown v0.1.0 is live. Requests remain deferred.' = $true
+            'NuGet approval for HttpCooldown v0.1.0 is approved.' = $true
+            'NuGet approval for HttpCooldown v0.1.0 has been granted.' = $true
+            'NuGet approval has been granted: HttpCooldown v0.1.0.' = $true
+            'HttpCooldown v0.1.0: NuGet approval is approved.' = $true
+            'NuGet approval for HttpCooldown v0.1.0 has not yet been granted.' = $false
+            'NuGet approval for Other.Package v0.1.0 has not yet been granted.' = $true
+            'NuGet approval for HttpCooldown v0.1.0 is approved but remains pending.' = $false
+            'NuGet approval for HttpCooldown v0.1.0 is pending but has been granted.' = $false
+            'NuGet approval for HttpCooldown v0.1.0: Other.Package v0.1.0 is approved.' = $false
+            'NuGet approval for Other.Package v0.1.0: HttpCooldown v0.1.0 is approved.' = $false
+        }
+        foreach ($case in $clauseCases.GetEnumerator()) {
+            Assert-PublicationFixture $case.Key -Valid:$case.Value
         }
 
         foreach ($introducer in @('', 'version ', 'versions ')) {

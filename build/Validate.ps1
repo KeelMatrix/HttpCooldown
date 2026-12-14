@@ -62,6 +62,7 @@ if ($metadata.PackageId -cne 'KeelMatrix.HttpCooldown' -or $metadata.IsPackable 
     throw 'The evaluated shipping project has unexpected package metadata.'
 }
 
+# Run the shared document check before creating either validation directory.
 $releaseVersion = if ($Tag) {
     & "$PSScriptRoot/Test-Release.ps1" -Tag $Tag -Version $metadata.PackageVersion
 }

@@ -37,23 +37,32 @@ not count as release prose. `CHANGELOG.md` records the release state. Keep
 the purpose, notes, and both READMEs free of pending publication claims about
 the package version being released.
 
-Before creating package output, the guard reads rendered statements with
-optional labels and time prefixes. It recognizes publication topics and
-predicates, including standalone, labelled, and package-qualified NuGet
-approval. Generic states such as `pending` and `deferred` can describe an
-explicit package version. A product label by itself supplies only the package
-name. Ordinary request status and queue descriptions pass.
+Before creating the validation directories or package output, the shared
+tagged check in `build/Test-Release.ps1` reads rendered clauses with optional
+labels and time prefixes. Either side of a label can supply the publication
+topic, predicate, package, version, or status. A generic label such as `Note`
+supplies no package or version. A product label by itself supplies the package
+name. A release topic, publication predicate, or explicit version provides the
+context for states such as `pending` and `deferred`. Ordinary request status
+and queue descriptions pass.
 
 Version groups accept commas, `and`, `or`, and slashes with or without spaces.
-Use bare versions or introduce them with `version` or `versions`. Each bare
-member inherits the preceding package until a member names another package or
-cannot be read. Confirmed references still count. The guard compares whole
-version tokens, including suffixes. Separate rendered blocks and complete
-clauses joined by a conjunction carry their own status.
+Use bare versions or introduce them with `version` or `versions`. A bare
+version uses the unique explicit owner from the other side of a label when
+available, or the current package when no other owner is stated. Within a
+group, a bare version inherits the preceding package until a member names
+another package or cannot be read. Confirmed references still count. The
+guard compares whole version tokens, including suffixes.
 
-Within this contract, pending or ambiguous publication statements and conflicting
-label and value references that involve the target fail validation. Review all
-finalized wording on the exact release commit. The workflow receives the version
-after archive inspection and the isolated consumer check.
+Commas and conjunctions join reference list members or separate complete
+clauses. A status-only continuation such as `but remains deferred` inherits the
+preceding subject within the sentence. A new explicit subject starts its own
+scope. Sentences, semicolons, and rendered block boundaries start fresh.
+Pending, unresolved, or conflicting evidence for the target blocks validation
+even when another clause reports success. Affirmative NuGet approval wording
+such as `is approved` or `has been granted` passes when the target evidence
+agrees. Independently review the finalized wording on the exact release commit.
+The workflow receives the version after archive inspection, including the
+packed README check, and the isolated consumer check.
 
 Please send vulnerability reports through the [private reporting routes](SECURITY.md).
