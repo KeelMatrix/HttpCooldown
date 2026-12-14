@@ -33,11 +33,14 @@ paragraph, an empty `## [Unreleased]` section, and one
 `## [0.1.0] - YYYY-MM-DD` section. Put substantive Markdown bullets under
 `### Added`. The bracketed section labels may use untitled Markdown reference
 links. Comments, literal code blocks, and unused reference definitions do
-not count as release prose. Keep the purpose, notes, and both READMEs free
-of pending publication language, including status labels, release holds,
-and statements that the package is still unavailable on NuGet. Validation
-checks common forms in the rendered text before it prepares package output.
-Review the finalized wording on the exact release commit. The workflow
-receives the version after archive inspection and the isolated consumer check.
+not count as release prose. CHANGELOG.md records the release state. Keep
+the purpose, notes, and both READMEs free of pending publication claims
+about the package version being released. Validation reads the rendered
+clauses before it prepares package output. It checks direct statements,
+labels, and time qualifiers about unavailability and pending or deferred
+publication, including unclear publication status. A statement's package
+name and version determine which release it describes. Review all finalized
+wording on the exact release commit. The workflow receives the version
+after archive inspection and the isolated consumer check.
 
 Please send vulnerability reports through the [private reporting routes](SECURITY.md).

@@ -26,21 +26,24 @@ function Get-ReleaseProse([string]$Text) {
     return ($text -replace '[*`]' -replace '[\u2018\u2019]', "'" -replace '\s+', ' ').Trim()
 }
 
-function Get-RenderedText([Xml.Linq.XElement]$Element, [string]$BlockSeparator = ' ') {
+function Get-RenderedText([Xml.Linq.XElement]$Element, [switch]$Prose) {
+    $blockSeparator = if ($Prose) { [string][char]0 } else { ' ' }
     $parts = foreach ($node in $Element.Nodes()) {
         if ($node -is [Xml.Linq.XText]) {
             $node.Value
         } elseif ($node -is [Xml.Linq.XElement]) {
             # Inline emphasis can split a word. Rendered line breaks and block
             # boundaries separate words, including in compact HTML.
-            if ($node.Name.LocalName -ceq 'br') {
+            if ($Prose -and $node.Name.LocalName -ceq 'pre') {
+                $blockSeparator
+            } elseif ($node.Name.LocalName -ceq 'br') {
                 ' '
             } elseif ($node.Name.LocalName -match '^(article|blockquote|details|div|hr|li|p|pre|section|summary|td|th|h[1-6])$') {
-                $BlockSeparator
-                Get-RenderedText $node $BlockSeparator
-                $BlockSeparator
+                $blockSeparator
+                Get-RenderedText $node -Prose:$Prose
+                $blockSeparator
             } else {
-                Get-RenderedText $node $BlockSeparator
+                Get-RenderedText $node -Prose:$Prose
             }
         }
     }
@@ -50,7 +53,8 @@ function Get-RenderedText([Xml.Linq.XElement]$Element, [string]$BlockSeparator =
 function Get-RenderedProse([Xml.Linq.XElement[]]$Blocks) {
     # XML text cannot contain the separator, so only rendered blocks split prose.
     foreach ($block in $Blocks) {
-        foreach ($part in (Get-RenderedText $block ([string][char]0)) -split '\x00') {
+        if ($block.Name.LocalName -ceq 'pre') { continue }
+        foreach ($part in (Get-RenderedText $block -Prose) -split '\x00') {
             if ($part.Trim()) { Get-ReleaseProse $part }
         }
     }
@@ -60,36 +64,110 @@ function Test-DevelopmentMarker([string[]]$Prose) {
     return [bool]($Prose -match 'status[ :_-]+unreleased|\b(?:coming soon|unreleased|before (?:the first )?(?:public )?release|(?:in anticipation|ahead) of (?:the )?(?:first )?(?:public )?release)\b')
 }
 
-function Test-PrePublicationText([string[]]$Prose, [string]$Version) {
-    $nuget = 'NuGet(?:\.org)?\b'
+function Get-PublicationScope([string]$Subject, [string]$Version) {
+    $nuget = 'NuGet(?:\.org)?'
     $releaseNoun = '(?:publication|publishing|release)\b'
-    $release = "(?:(?:first|initial|public|package|$nuget) )*$releaseNoun(?: (?:on|to|from) $nuget)?"
+    $release = "(?:(?:first|initial|public|package|$nuget) )*$releaseNoun(?: (?:on|to|from) $nuget)?(?: status)?"
     $article = '(?:(?:the|a|this|its|our) )?'
-    $exactVersion = "v?$([regex]::Escape($Version))(?![\w+-]|\.\w)"
-    $package = '(?:KeelMatrix\.)?HttpCooldown\b'
-    $target = "(?:$package(?: $exactVersion)?|(?:version )?$exactVersion|(?:this|the target) version|(?:this|the (?:target |NuGet )?)package)"
-    $subject = "(?:$article$release(?: of $target)?|$article$nuget availability|$target(?:'s $release)?)"
+    $reference = $Subject -replace ' status$', ''
+    if ($reference -match "^$article(?:$release|$nuget availability)$") { return 'Target' }
+    if ($reference -match "^$article$release (?:of|for) (?<reference>.+)$" -or
+        $reference -match "^(?<reference>.+?)(?:'s)? $release$") {
+        $reference = $Matches.reference
+    }
+    if ($reference -match "^(?:the |this |our |its )?(?:target )?(?:$nuget )?(?:package|version)$") {
+        return 'Target'
+    }
 
+    $id = '[a-z][\w-]*(?:\.[\w-]+)*'
+    $number = '[0-9]+(?:\.[0-9]+){2,}(?:-[a-z0-9]+(?:[.-][a-z0-9]+)*)?(?:\+[a-z0-9]+(?:[.-][a-z0-9]+)*)?'
+    $selection = "(?:version )?v?(?<number>$number)"
+    $inheritedPackage = ''
+    $scope = ''
+    # Bind the complete version to its package, including suffixes. In a list,
+    # a bare version inherits the preceding package within this clause only.
+    foreach ($part in ($reference -split ' (?:and|or|/) ')) {
+        if ($part -match "^$article$selection$" -or
+            $part -match "^$article$selection of (?:package )?(?<package>$id)$" -or
+            $part -match "^$article(?:package )?(?<package>$id) $selection$" -or
+            $part -match "^(?<package>$id)$") {
+            if ($Matches.package) { $inheritedPackage = $Matches.package }
+            $selectedVersion = $Matches.number
+            if ((!$inheritedPackage -or $inheritedPackage -in @('KeelMatrix.HttpCooldown', 'HttpCooldown', 'package', 'release')) -and
+                (!$selectedVersion -or $selectedVersion -ceq $Version)) {
+                return 'Target'
+            }
+            $scope = 'Other'
+        }
+    }
+    return $scope
+}
+
+function Test-PrePublicationText([string[]]$Prose, [string]$Version) {
+    if (Test-DevelopmentMarker $Prose) { return $true }
+
+    $nuget = 'NuGet(?:\.org)?\b'
+    $release = '(?:(?:the|a|this|its|our) )?(?:(?:first|initial|public|package|NuGet(?:\.org)?) )*(?:publication|publishing|release)\b'
     $adverbs = '(?:(?:still|currently|presently|temporarily|officially|tentatively|provisionally|yet) )*'
     $copula = "(?:(?:is|was|remains|(?:has|had) ${adverbs}been) )?"
     $waiting = '(?:awaiting|pending|upcoming|scheduled for|planned for)'
-    $status = "(?:pending|planned|scheduled|upcoming|awaited|deferred|delayed|postponed|(?:put )?on hold|$waiting $article$release)\b"
+    $status = "(?:$waiting $release|pending|planned|scheduled|upcoming|awaited|deferred|delayed|postponed|(?:put )?on hold)"
     $negative = "(?:(?:(?:is|was|has|had) $adverbs)?not |(?:isn|wasn|hasn|hadn)'t )"
-    $availability = '(?:published|released|available)\b'
-    $negatedState = "$adverbs$negative$adverbs(?:been $adverbs)?"
-    $future = "(?:will|to) ${adverbs}be $adverbs(?:published|released|(?:made )?available)\b"
-    $predicate = "(?:$copula$adverbs(?:$status|unavailable\b|yet to be (?:published|released)\b)|$negatedState$availability|$future)"
-    # Require a release subject for general status words. Keep common shorthand
-    # that explicitly refers to publishing or to NuGet.
-    $clause = '(?:^|(?<=[.!?;:]) )'
-    $patterns = @(
-        "$clause$subject(?: |(?: status)?\s*[:–—-]\s*)$predicate"
-        "\b(?:$nuget $releaseNoun|$releaseNoun (?:on|to) $nuget) $copula$adverbs$status"
-        "\b$waiting $article(?:$nuget $releaseNoun|$releaseNoun (?:on|to) $nuget)"
-        "\b(?:$negatedState|(?:will|to) ${adverbs}be $adverbs)published\b"
-        "${clause}(?:$negatedState(?:released\b|available (?:on|from) $nuget)|$future)"
-    )
-    return (Test-DevelopmentMarker $Prose) -or [bool]($Prose -match ($patterns -join '|'))
+    $availability = '(?:published|released|(?:made )?available)'
+    $negated = "$adverbs$negative$adverbs(?:been $adverbs)?"
+    $future = "(?:(?:will|to) $adverbs(?:not )?be $adverbs|(?:has |had )?yet to be )"
+    $unconfirmed = "(?:unknown|unconfirmed|unclear|undecided|to be determined|$negated(?:confirmed|finalized))"
+    $predicate = "(?:${negated}$availability|${future}$availability|$copula$adverbs(?:$status|unavailable|available soon|$unconfirmed))"
+    $timePrefix = '^(?:(?:as of [^,]+, |(?:as of (?:today|now|[0-9]{4}-[0-9]{2}-[0-9]{2})|at (?:present|this time|the moment)|for now|currently|presently|today),? ))+'
+    $statement = "^(?:(?<subject>.+?) )?(?<state>$predicate)\b(?<tail>.*)$"
+    $published = "$copula$adverbs(?:published|released|available|live|complete|completed)(?: (?:on|from|to) $nuget)?(?: (?:on |as of )?[0-9]{4}-[0-9]{2}-[0-9]{2})?[.!]?"
+
+    foreach ($block in $Prose) {
+        # Split sentences and independent clauses after rendering. A version's
+        # internal dots and inline or rendered line breaks stay in the clause.
+        foreach ($sentence in ($block -split '(?<=[.!?;]) |,? (?:but|whereas) |, (?:and|or|while) ')) {
+            $clause = ($sentence -replace $timePrefix, '').Trim()
+            $labelScope = ''
+            $statusLabel = $false
+            if ($clause -match '^(?<label>.+?)(?:\s*[:–—]\s*| - )(?<value>.+)$') {
+                $label = $Matches.label
+                $value = $Matches.value
+                if ($label -notmatch '^(?:status|availability)$') {
+                    $labelScope = Get-PublicationScope $label $Version
+                }
+                if ($labelScope -eq 'Other') { continue }
+                if ($labelScope -or $label -match '^(?:status|availability)$') {
+                    $statusLabel = $label -match ' status(?:$| (?:of|for) )'
+                    $clause = $value -replace $timePrefix, ''
+                }
+            }
+            if ($clause -match $statement) {
+                $subject = $Matches.subject
+                $state = $Matches.state
+                $tail = $Matches.tail
+                $scope = if ($subject) { Get-PublicationScope $subject $Version } else { $labelScope }
+                # A bare adjective before a noun can be ordinary prose, such
+                # as "HttpCooldown pending requests wait for a slot."
+                if (!$statusLabel -and $state -match '^(?:pending|planned|scheduled|upcoming|deferred|delayed)$' -and
+                    $tail -match '^ (?!for |on |until |at |as )\w') { continue }
+                if ($scope -eq 'Target') { return $true }
+                if ($scope -eq 'Other') { continue }
+                if (!$subject -and !$scope -and (
+                    $state -match "(?:$negated|$future)(?:published|released)$" -or
+                    "$state$tail" -match "(?:available|unavailable) (?:on|from) $nuget" -or
+                    "$state$tail" -match "$waiting .*\b(?:$nuget (?:publication|publishing|release)|(?:publication|publishing|release) (?:on|to) $nuget)")) {
+                    return $true
+                }
+            }
+            if ($statusLabel) {
+                if ($clause -match "^$published$") { continue }
+                if ($clause -match "^(?<subject>.+?) $published$" -and
+                    (Get-PublicationScope $Matches.subject $Version)) { continue }
+                return $true
+            }
+        }
+    }
+    return $false
 }
 
 function Assert-Readme([string]$Readme, [string]$Version) {
@@ -194,7 +272,7 @@ function Assert-FirstReleaseChangelog([Xml.Linq.XElement]$Document, [string]$Pac
         }
     }
     $prose = Get-RenderedProse $proseBlocks
-    if ($intro.Value -notmatch '[\p{L}\p{N}]' -or $prose -match '\b(TBD|planned|pending)\b' -or
+    if ($intro.Value -notmatch '[\p{L}\p{N}]' -or $prose -match '^(?:TBD|planned|pending)[.!]?$' -or
         (Test-PrePublicationText $prose $PackageVersion)) {
         throw 'The first-release changelog needs finalized release notes.'
     }
@@ -228,7 +306,7 @@ function Assert-LaterReleaseChangelog([Xml.Linq.XElement]$Document, [string]$Pac
             !$_.HasAttributes -and $_.Value.Trim() -and
                 !($_.Descendants() | Where-Object { $_.Attribute('hidden') -or $_.Attribute('style') })
         })
-    if (!$bullets -or $prose -match '\b(TBD|planned|pending)\b' -or (Test-PrePublicationText $prose $PackageVersion)) {
+    if (!$bullets -or $prose -match '^(?:TBD|planned|pending)[.!]?$' -or (Test-PrePublicationText $prose $PackageVersion)) {
         throw 'The target changelog entry needs finalized release notes.'
     }
 }
@@ -294,7 +372,7 @@ if ($SelfTest) {
     )
     foreach ($phrase in ($publicationPhrases + @('TBD', 'now', 'no longer', 'previously', 'formerly',
                 'used to', 'fixed', 'fixes', 'corrected', 'resolved', 'addressed', 'this removes', 'changed from'))) {
-        $invalidLogs += $good.Replace('Share cooldowns.', "Cooldowns $phrase.")
+        $invalidLogs += $good.Replace('Share cooldowns.', "$phrase.")
     }
     foreach ($heading in $headings) {
         $invalidLogs += $good.Replace('## [Unreleased]', "## [Unreleased]`n`n$heading")
@@ -309,8 +387,8 @@ if ($SelfTest) {
     $invalidLogs += $good.Replace('- Share cooldowns.', '<ul hidden><li>Share cooldowns.</li></ul>')
     $invalidLogs += $good.Replace('- Share cooldowns.', '<ul><li><span hidden>Share cooldowns.</span></li></ul>')
     $invalidLogs += $good.Replace('- Share cooldowns.', '<div></div>Publication is scheduled.<ul><li>Share cooldowns.</li></ul>')
-    $invalidLogs += $good.Replace('- Share cooldowns.', '<p>Cooldowns will<br />be pub<strong>lish</strong>ed.</p>' + "`n`n- Share cooldowns.")
-    $invalidLogs += $good.Replace('- Share cooldowns.', '- Cooldowns will<br />be pub<strong>lish</strong>ed.')
+    $invalidLogs += $good.Replace('- Share cooldowns.', '<p>HttpCooldown will<br />be pub<strong>lish</strong>ed.</p>' + "`n`n- Share cooldowns.")
+    $invalidLogs += $good.Replace('- Share cooldowns.', '- HttpCooldown will<br />be pub<strong>lish</strong>ed.')
     $invalidLogs += $good.Replace('- Share cooldowns.', "- A release is **sched&#117;led**.`n- Share cooldowns.")
     $invalidReadmes = @(
         "![Status: Unreleased](https://img.shields.io/badge/Status-Unreleased-yellow)`n`n$readme"
@@ -357,6 +435,15 @@ if ($SelfTest) {
             }
         }
 
+        function Assert-PublicationFixture([string]$Statement, [switch]$Valid) {
+            $purpose = $good.Replace('This changelog records user-facing changes.', $Statement)
+            $bullet = '- ' + ($Statement -replace "`n", "`n  ")
+            Assert-Fixture 'v0.1.0' $purpose $readme $readme -Valid:$Valid
+            Assert-Fixture 'v0.1.0' "$good`n$bullet" $readme $readme -Valid:$Valid
+            Assert-Fixture 'v0.1.0' $good "$readme`n`n$Statement" $readme -Valid:$Valid
+            Assert-Fixture 'v0.1.0' $good $readme "$readme`n`n$Statement" -Valid:$Valid
+        }
+
         Assert-Fixture 'v0.1.0' $good $readme $readme -Valid
         foreach ($status in @(
                 'Publication is still scheduled.'
@@ -369,17 +456,67 @@ if ($SelfTest) {
                 'NuGet availability status: not yet available.'
                 'Version 0.1.0 isn&#8217;t available on NuGet.org yet.'
                 "Publi**ca**tion is<br />still`nsched&#117;led."
+                'KeelMatrix.HttpCooldown **version 0.1.0** is not currently available on NuGet.org.'
+                'HttpCooldown version v0.1.0 isn&#8217;t available on NuGet.org yet.'
+                "KeelMatrix.Http**Cool**down version v0.1.0<br />is`nnot yet pub&#108;ished."
+                'As of today, publication is still scheduled.'
+                'At present, publication is still on hold.'
+                'At present publication is still on hold.'
+                'As of today HttpCooldown version 0.1.0 is not yet available on NuGet.org.'
+                'Release status: As of today, publishing is still deferred.'
+                'NuGet availability status: unknown.'
+                'Status: KeelMatrix.HttpCooldown version v0.1.0 is on hold.'
+                'Publication status for HttpCooldown version v0.1.0—on hold.'
+                'Other.Package version 0.1.0 is pending, and HttpCooldown version 0.1.0 is not yet published.'
+                'Publication of Other.Package version 0.1.0 or HttpCooldown v0.1.0 is pending.'
+                'HttpCooldown version 0.1.0-preview.1 or v0.1.0 has not yet been published.'
+                'Publication of version 0.1.0 of HttpCooldown is unconfirmed.'
             )) {
-            Assert-Fixture 'v0.1.0' ($good.Replace('This changelog records user-facing changes.', $status)) $readme $readme
-            $bullet = '- ' + ($status -replace "`n", "`n  ")
-            Assert-Fixture 'v0.1.0' "$good`n$bullet" $readme $readme
-            Assert-Fixture 'v0.1.0' $good "$readme`n`n$status" $readme
-            Assert-Fixture 'v0.1.0' $good $readme "$readme`n`n$status"
+            Assert-PublicationFixture $status
+        }
+
+        foreach ($name in @('KeelMatrix.HttpCooldown', 'HttpCooldown', 'Other.Package')) {
+            foreach ($introducer in @('', 'v', 'version ', 'version v')) {
+                foreach ($number in @('0.1.0', '0.1.1', '0.1.0.1', '0.1.0-preview.1', '0.1.0+build.1')) {
+                    $reference = "$name $introducer$number"
+                    $other = $name -eq 'Other.Package' -or $number -ne '0.1.0'
+                    foreach ($status in @(
+                            "$reference is not currently available on NuGet.org."
+                            "At present, $reference isn't available on NuGet.org yet."
+                            "Version status: $reference is not yet published."
+                            "Publication of $reference is still pending."
+                            "Publication of $reference status: deferred."
+                        )) {
+                        Assert-Fixture 'v0.1.0' "$good`n- $status" $readme $readme -Valid:$other
+                    }
+                }
+            }
+        }
+
+        foreach ($status in @(
+                'At present, provider version 0.1.0-preview.1 is not yet published.'
+                'Version 0.1.0 of Other.Package is not yet available on NuGet.org.'
+                'Other.Package version 0.1.0 or 0.1.1 has not yet been published.'
+                'Publication of Other.Package version 0.1.0 or HttpCooldown version 0.1.1 is pending.'
+                'Other.Package version 0.1.0 status: publication is still on hold.'
+                'Publication status for Other.Package version 0.1.0: TBD.'
+                'Release status: HttpCooldown 0.1.0.1 has been deferred.'
+                'HttpCooldown pending requests wait for a slot.'
+                'HttpCooldown is available on NuGet.org. The provider version 0.1.0-preview.1 is not yet published.'
+                'HttpCooldown version 0.1.0 is published. Other.Package version 0.1.0 is still pending.'
+                'KeelMatrix.HttpCooldown version 0.1.0 is available on NuGet.org.'
+                'Publication status: At present, KeelMatrix.HttpCooldown version 0.1.0 is published on NuGet.org.'
+                'Publication status: published on 2026-01-01.'
+            )) {
+            Assert-PublicationFixture $status -Valid
         }
         Assert-Fixture 'v0.1.0' $good "> [!NOTE]`n> Publication is still scheduled.`n`n$readme" $readme
         $example = "~~~markdown`n### 0.1.0`nPublication is scheduled.`n~~~"
         $nonHeading = $good.Replace('## [Unreleased]', "## [Unreleased]`n`n$example`n`n<!-- <h3>0.1.0</h3> -->")
-        Assert-Fixture 'v0.1.0' $nonHeading $readme $readme -Valid
+        Assert-Fixture 'v0.1.0' $nonHeading "$readme`n`n$example" $readme -Valid
+        $separate = "$good`n- KeelMatrix.HttpCooldown version 0.1.0.`n- Pending requests wait for a slot."
+        $separateReadme = "$readme`n`nKeelMatrix.HttpCooldown version 0.1.0.`n`nPending requests wait for a slot."
+        Assert-Fixture 'v0.1.0' $separate $separateReadme $separateReadme -Valid
         $links = "$good`n`n[Unreleased]: https://example.invalid/compare`n[0.1.0]: https://example.invalid/releases/0.1.0"
         $links = $links.Replace('- Share cooldowns.',
             "- Share [cooldowns](https://example.invalid/docs) with version 0.1.0.`n`n- Support provider versions 0.1.0.1 and 0.1.0-preview.1.")
