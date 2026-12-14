@@ -22,43 +22,81 @@ function Get-SectionContent([Xml.Linq.XElement]$Heading) {
 
 function Get-ReleaseProse([string]$Text) {
     $decoded = [Net.WebUtility]::HtmlDecode([Uri]::UnescapeDataString([Net.WebUtility]::HtmlDecode($Text)))
-    return ($decoded -replace '(?m)^[ \t]*(?:>[ \t]*)+' -replace '[*`]' -replace '\s+', ' ')
+    $text = $decoded -replace '(?m)^[ \t]*(?:>[ \t]*)+' -replace '^\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s+'
+    return ($text -replace '[*`]' -replace '[\u2018\u2019]', "'" -replace '\s+', ' ').Trim()
 }
 
-function Get-RenderedText([Xml.Linq.XElement]$Element) {
+function Get-RenderedText([Xml.Linq.XElement]$Element, [string]$BlockSeparator = ' ') {
     $parts = foreach ($node in $Element.Nodes()) {
         if ($node -is [Xml.Linq.XText]) {
             $node.Value
         } elseif ($node -is [Xml.Linq.XElement]) {
             # Inline emphasis can split a word. Rendered line breaks and block
             # boundaries separate words, including in compact HTML.
-            if ($node.Name.LocalName -match '^(article|blockquote|br|details|div|hr|li|p|pre|section|summary|td|th|h[1-6])$') {
+            if ($node.Name.LocalName -ceq 'br') {
                 ' '
-                Get-RenderedText $node
-                ' '
+            } elseif ($node.Name.LocalName -match '^(article|blockquote|details|div|hr|li|p|pre|section|summary|td|th|h[1-6])$') {
+                $BlockSeparator
+                Get-RenderedText $node $BlockSeparator
+                $BlockSeparator
             } else {
-                Get-RenderedText $node
+                Get-RenderedText $node $BlockSeparator
             }
         }
     }
     return ($parts -join '')
 }
 
-function Test-PrePublicationText([string]$Prose) {
-    $markers = @(
-        'status[ :_-]+unreleased|\b(?:coming soon|unreleased|before (?:the first )?(?:public )?release|(?:in anticipation|ahead) of (?:the )?(?:first )?(?:public )?release)\b'
-        '\b(?:not (?:yet |currently )?(?:been )?(?:released|published|available)|(?:is|has) yet to be (?:released|published))\b'
-        '\b(?:will|to)\s+be\s+(?:published|released|(?:made )?available)\b'
-        '\b(?:awaiting|pending|upcoming|scheduled for|planned for)\s+(?:the )?(?:first )?(?:public )?(?:NuGet(?:\.org)?\s+)?(?:publication|publishing|release)\b'
-        '\b(?:publication|publishing|release)(?:\s+(?:on|to)\s+NuGet(?:\.org)?)?\s+(?:(?:is|has)\s+(?:been\s+)?)?(?:pending|planned|scheduled|upcoming|awaited)\b'
+function Get-RenderedProse([Xml.Linq.XElement[]]$Blocks) {
+    # XML text cannot contain the separator, so only rendered blocks split prose.
+    foreach ($block in $Blocks) {
+        foreach ($part in (Get-RenderedText $block ([string][char]0)) -split '\x00') {
+            if ($part.Trim()) { Get-ReleaseProse $part }
+        }
+    }
+}
+
+function Test-DevelopmentMarker([string[]]$Prose) {
+    return [bool]($Prose -match 'status[ :_-]+unreleased|\b(?:coming soon|unreleased|before (?:the first )?(?:public )?release|(?:in anticipation|ahead) of (?:the )?(?:first )?(?:public )?release)\b')
+}
+
+function Test-PrePublicationText([string[]]$Prose, [string]$Version) {
+    $nuget = 'NuGet(?:\.org)?\b'
+    $releaseNoun = '(?:publication|publishing|release)\b'
+    $release = "(?:(?:first|initial|public|package|$nuget) )*$releaseNoun(?: (?:on|to|from) $nuget)?"
+    $article = '(?:(?:the|a|this|its|our) )?'
+    $exactVersion = "v?$([regex]::Escape($Version))(?![\w+-]|\.\w)"
+    $package = '(?:KeelMatrix\.)?HttpCooldown\b'
+    $target = "(?:$package(?: $exactVersion)?|(?:version )?$exactVersion|(?:this|the target) version|(?:this|the (?:target |NuGet )?)package)"
+    $subject = "(?:$article$release(?: of $target)?|$article$nuget availability|$target(?:'s $release)?)"
+
+    $adverbs = '(?:(?:still|currently|presently|temporarily|officially|tentatively|provisionally|yet) )*'
+    $copula = "(?:(?:is|was|remains|(?:has|had) ${adverbs}been) )?"
+    $waiting = '(?:awaiting|pending|upcoming|scheduled for|planned for)'
+    $status = "(?:pending|planned|scheduled|upcoming|awaited|deferred|delayed|postponed|(?:put )?on hold|$waiting $article$release)\b"
+    $negative = "(?:(?:(?:is|was|has|had) $adverbs)?not |(?:isn|wasn|hasn|hadn)'t )"
+    $availability = '(?:published|released|available)\b'
+    $negatedState = "$adverbs$negative$adverbs(?:been $adverbs)?"
+    $future = "(?:will|to) ${adverbs}be $adverbs(?:published|released|(?:made )?available)\b"
+    $predicate = "(?:$copula$adverbs(?:$status|unavailable\b|yet to be (?:published|released)\b)|$negatedState$availability|$future)"
+    # Require a release subject for general status words. Keep common shorthand
+    # that explicitly refers to publishing or to NuGet.
+    $clause = '(?:^|(?<=[.!?;:]) )'
+    $patterns = @(
+        "$clause$subject(?: |(?: status)?\s*[:–—-]\s*)$predicate"
+        "\b(?:$nuget $releaseNoun|$releaseNoun (?:on|to) $nuget) $copula$adverbs$status"
+        "\b$waiting $article(?:$nuget $releaseNoun|$releaseNoun (?:on|to) $nuget)"
+        "\b(?:$negatedState|(?:will|to) ${adverbs}be $adverbs)published\b"
+        "${clause}(?:$negatedState(?:released\b|available (?:on|from) $nuget)|$future)"
     )
-    return $Prose -match ($markers -join '|')
+    return (Test-DevelopmentMarker $Prose) -or [bool]($Prose -match ($patterns -join '|'))
 }
 
 function Assert-Readme([string]$Readme, [string]$Version) {
     $document = Get-MarkdownDocument $Readme
-    if ((Test-PrePublicationText (Get-ReleaseProse $Readme)) -or
-        (Test-PrePublicationText (Get-ReleaseProse ($document.Elements().Value -join ' ')))) {
+    # Badge URLs and image labels can carry a development marker outside text nodes.
+    if ((Test-DevelopmentMarker (Get-ReleaseProse $Readme)) -or
+        (Test-PrePublicationText (Get-RenderedProse $document.Elements()) $Version)) {
         throw 'Both READMEs must be free of pre-publication markers.'
     }
 
@@ -155,9 +193,9 @@ function Assert-FirstReleaseChangelog([Xml.Linq.XElement]$Document, [string]$Pac
             }
         }
     }
-    $prose = Get-ReleaseProse (($proseBlocks | ForEach-Object { Get-RenderedText $_ }) -join ' ')
+    $prose = Get-RenderedProse $proseBlocks
     if ($intro.Value -notmatch '[\p{L}\p{N}]' -or $prose -match '\b(TBD|planned|pending)\b' -or
-        (Test-PrePublicationText $prose)) {
+        (Test-PrePublicationText $prose $PackageVersion)) {
         throw 'The first-release changelog needs finalized release notes.'
     }
     if ($prose -match '\b(now|no longer|previously|formerly|used to|fixed|fixes|corrected|resolved|addressed|this removes|changed from)\b') {
@@ -184,13 +222,13 @@ function Assert-LaterReleaseChangelog([Xml.Linq.XElement]$Document, [string]$Pac
     Assert-ReleaseDate $releaseHeading.Groups['date'].Value
 
     $content = @(Get-SectionContent $heading)
-    $prose = Get-ReleaseProse (($content | ForEach-Object { Get-RenderedText $_ }) -join ' ')
+    $prose = Get-RenderedProse $content
     $bullets = @($content | Where-Object { $_.Name.LocalName -ceq 'ul' -and !$_.HasAttributes } |
         ForEach-Object { $_.Elements('li') } | Where-Object {
             !$_.HasAttributes -and $_.Value.Trim() -and
                 !($_.Descendants() | Where-Object { $_.Attribute('hidden') -or $_.Attribute('style') })
         })
-    if (!$bullets -or $prose -match '\b(TBD|planned|pending)\b' -or (Test-PrePublicationText $prose)) {
+    if (!$bullets -or $prose -match '\b(TBD|planned|pending)\b' -or (Test-PrePublicationText $prose $PackageVersion)) {
         throw 'The target changelog entry needs finalized release notes.'
     }
 }
@@ -300,7 +338,7 @@ if ($SelfTest) {
         Copy-Item -LiteralPath $PSCommandPath -Destination $validator
 
         function Assert-Fixture([string]$FixtureTag, [string]$Log, [string]$Root, [string]$Packed,
-            [string]$Api = '#nullable enable', [switch]$Valid) {
+            [string]$Api = '#nullable enable', [string]$FixtureVersion = '0.1.0', [switch]$Valid) {
             Set-Content -LiteralPath (Join-Path $fixture.FullName 'CHANGELOG.md') -Value $Log
             Set-Content -LiteralPath (Join-Path $fixture.FullName 'README.md') -Value $Root
             Set-Content -LiteralPath (Join-Path $project.FullName 'README.md') -Value $Packed
@@ -308,18 +346,37 @@ if ($SelfTest) {
 
             $output = [Collections.Generic.List[string]]::new()
             $failure = $null
-            try { & $validator -Tag $FixtureTag -Version '0.1.0' | ForEach-Object { $output.Add($_) } }
+            try { & $validator -Tag $FixtureTag -Version $FixtureVersion | ForEach-Object { $output.Add($_) } }
             catch { $failure = $_ }
 
             if ($Valid) {
                 if ($failure) { throw $failure }
-                if ($output.Count -ne 1 -or $output[0] -cne '0.1.0') { throw 'Expected the validated version.' }
+                if ($output.Count -ne 1 -or $output[0] -cne $FixtureVersion) { throw 'Expected the validated version.' }
             } elseif (!$failure -or $output.Count) {
                 throw "The release guard accepted a negative control or emitted a version before validation. Tag: $FixtureTag; input: $Log $Root $Packed"
             }
         }
 
         Assert-Fixture 'v0.1.0' $good $readme $readme -Valid
+        foreach ($status in @(
+                'Publication is still scheduled.'
+                'Publication status: scheduled.'
+                'This version is still awaiting its first public release on NuGet.org.'
+                'The NuGet.org release is on hold.'
+                'Package publication has been deferred.'
+                "Version 0.1.0 isn't available on NuGet.org yet."
+                'Version 0.1.0 is currently not available on NuGet.org.'
+                'NuGet availability status: not yet available.'
+                'Version 0.1.0 isn&#8217;t available on NuGet.org yet.'
+                "Publi**ca**tion is<br />still`nsched&#117;led."
+            )) {
+            Assert-Fixture 'v0.1.0' ($good.Replace('This changelog records user-facing changes.', $status)) $readme $readme
+            $bullet = '- ' + ($status -replace "`n", "`n  ")
+            Assert-Fixture 'v0.1.0' "$good`n$bullet" $readme $readme
+            Assert-Fixture 'v0.1.0' $good "$readme`n`n$status" $readme
+            Assert-Fixture 'v0.1.0' $good $readme "$readme`n`n$status"
+        }
+        Assert-Fixture 'v0.1.0' $good "> [!NOTE]`n> Publication is still scheduled.`n`n$readme" $readme
         $example = "~~~markdown`n### 0.1.0`nPublication is scheduled.`n~~~"
         $nonHeading = $good.Replace('## [Unreleased]', "## [Unreleased]`n`n$example`n`n<!-- <h3>0.1.0</h3> -->")
         Assert-Fixture 'v0.1.0' $nonHeading $readme $readme -Valid
@@ -327,6 +384,17 @@ if ($SelfTest) {
         $links = $links.Replace('- Share cooldowns.',
             "- Share [cooldowns](https://example.invalid/docs) with version 0.1.0.`n`n- Support provider versions 0.1.0.1 and 0.1.0-preview.1.")
         Assert-Fixture 'v0.1.0' $links $readme $readme -Valid
+        $productProse = "Connection release is scheduled by the host. A response isn't available during the cooldown. " +
+            "The HTTP status is 429. Version 0.1.0.1 is not available on NuGet.org. Version 0.1.0-preview.1 isn't available on NuGet.org."
+        $ordinary = $good.Replace('Share cooldowns.', $productProse)
+        $ordinaryReadme = "$readme`n`n### Release`n`nScheduled requests wait for a slot.`n`n$productProse"
+        Assert-Fixture 'v0.1.0' $ordinary $ordinaryReadme $ordinaryReadme -Valid
+        $later = $good.Replace('## [0.1.0]', '## [0.2.0]').Replace('### Added', '### Fixed') +
+            "`n`n## [0.1.0] - 2025-12-31`n`n- Initial release.`n`n## [0.3.0]`n`n- Publication is still scheduled."
+        $laterReadme = $readme.Replace('0.1.0', '0.2.0')
+        Assert-Fixture 'v0.2.0' $later $laterReadme $laterReadme -FixtureVersion '0.2.0' -Valid
+        $pendingLater = $later.Replace('Share cooldowns.', 'Publication is still scheduled.')
+        Assert-Fixture 'v0.2.0' $pendingLater $laterReadme $laterReadme -FixtureVersion '0.2.0'
         Assert-Fixture 'v0.1.1' $good $readme $readme
         Assert-Fixture 'v0.1.0' $good $readme $readme -Api "#nullable enable`nPendingSymbol"
         foreach ($log in $invalidLogs) { Assert-Fixture 'v0.1.0' $log $readme $readme }
