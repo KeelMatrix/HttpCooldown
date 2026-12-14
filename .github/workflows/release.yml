@@ -43,7 +43,7 @@ jobs:
           }
           $jobs = (gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$($run.id)/attempts/$($run.run_attempt)/jobs?per_page=100" |
               ConvertFrom-Json).jobs
-          foreach ($os in @('windows-latest', 'ubuntu-latest', 'macos-latest')) {
+          foreach ($os in @('windows-latest', 'ubuntu-latest', 'macos-26-intel')) {
               $job = @($jobs | Where-Object name -CEQ "Validate ($os)")
               $full = @($job.steps | Where-Object name -CEQ 'Verify full build, tests, package and clean consumer')
               if ($job.Count -ne 1 -or $job[0].status -cne 'completed' -or $job[0].conclusion -cne 'success' -or
