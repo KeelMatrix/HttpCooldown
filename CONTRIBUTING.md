@@ -35,12 +35,13 @@ paragraph, an empty `## [Unreleased]` section, and one
 links. Comments, literal code blocks, and unused reference definitions do
 not count as release prose. CHANGELOG.md records the release state. Keep
 the purpose, notes, and both READMEs free of pending publication claims
-about the package version being released. Validation reads the rendered
-clauses before it prepares package output. It checks direct statements,
-labels, and time qualifiers about unavailability and pending or deferred
-publication, including unclear publication status. A statement's package
-name and version determine which release it describes. Review all finalized
-wording on the exact release commit. The workflow receives the version
-after archive inspection and the isolated consumer check.
+about the package version being released. Before it prepares package output,
+validation reads each rendered statement as a whole, including direct,
+labelled, and time-qualified wording. It binds complete versions to their
+package names, including versions that inherit the preceding name in a list.
+It rejects supported pending, deferred, unavailable, or unclear claims about
+the target and conflicting label and value references that include it. Review
+all finalized wording on the exact release commit. The workflow receives the
+version after archive inspection and the isolated consumer check.
 
 Please send vulnerability reports through the [private reporting routes](SECURITY.md).
