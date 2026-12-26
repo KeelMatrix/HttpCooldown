@@ -10,6 +10,15 @@ public sealed class HandlerTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
     [Fact]
+    public void TestHostDisablesUsageReportingBeforeTheFirstRequest()
+    {
+        var status = KeelMatrix.Telemetry.RepositoryTelemetry.GetEffectiveStatus(string.Empty);
+        Assert.False(status.IsEnabled);
+        Assert.Equal(KeelMatrix.Telemetry.RepositoryTelemetryScope.ProcessEnvironment, status.Scope);
+        Assert.Equal("KEELMATRIX_NO_TELEMETRY", status.WinningVariableName);
+    }
+
+    [Fact]
     public async Task SharedClientsWaitAndSeparatePoolIsUnaffected()
     {
         var clock = new TestClock();

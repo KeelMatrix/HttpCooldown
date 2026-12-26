@@ -86,6 +86,10 @@ jobs:
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $settings = [Environment]::GetEnvironmentVariables().Keys -imatch '^KEELMATRIX_(NO_?TEL|.*TELEM|.*METRY$)'
+          if ($settings.Count -ne 1 -or !'KEELMATRIX_NO_TELEMETRY'.Equals($settings[0]) -or !'1'.Equals($env:KEELMATRIX_NO_TELEMETRY)) {
+              throw 'Publication requires KEELMATRIX_NO_TELEMETRY=1 and no conflicting telemetry settings.'
+          }
           $entries = @(Get-ChildItem artifacts/release -Force)
           $package = "KeelMatrix.HttpCooldown.$env:VERSION.nupkg"
           $symbols = "KeelMatrix.HttpCooldown.$env:VERSION.snupkg"
@@ -104,5 +108,9 @@ jobs:
           VERSION: ${{ needs.validate.outputs.version }}
           NUGET_TEMPORARY_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
         run: |
+          $settings = [Environment]::GetEnvironmentVariables().Keys -imatch '^KEELMATRIX_(NO_?TEL|.*TELEM|.*METRY$)'
+          if ($settings.Count -ne 1 -or !'KEELMATRIX_NO_TELEMETRY'.Equals($settings[0]) -or !'1'.Equals($env:KEELMATRIX_NO_TELEMETRY)) {
+              throw 'Publication requires KEELMATRIX_NO_TELEMETRY=1 and no conflicting telemetry settings.'
+          }
           dotnet nuget push "artifacts/release/KeelMatrix.HttpCooldown.$env:VERSION.nupkg" --source https://api.nuget.org/v3/index.json --api-key $env:NUGET_TEMPORARY_KEY
           exit $LASTEXITCODE

@@ -13,12 +13,21 @@ Run the build, tests, package inspection, and isolated consumer with:
 A normal validation expects the repository icon. Before it is present, run
 `./build/Validate.ps1 -PreIcon` to exercise the other packaging and consumer
 checks. This creates a local development artifact without icon metadata.
-Workflows and scripts disable usage reporting for synthetic checks.
+
+Run all tests with `dotnet test` or select a case with
+`dotnet test --filter FullyQualifiedName~SharedClientsWaitAndSeparatePoolIsUnaffected`.
+The test host and the example disable usage reporting on startup, including
+when run directly. No environment setup is needed. The validation script
+supplies the local default and rejects conflicting telemetry settings.
+CI and tagged validation must supply `KEELMATRIX_NO_TELEMETRY=1`.
+When updating KeelMatrix.Telemetry, check the process switch used by
+[the validation hosts](examples/SharedPool/ValidationTelemetry.cs). It keeps
+the delivery worker off even if the environment changes after startup.
 
 The solution contains the library and tests. Validation copies the
 [shared-pool example](examples/SharedPool/) to an isolated directory and restores
 the exact library version from the local artifact. The example is non-packable.
-Set `KEELMATRIX_NO_TELEMETRY=1` for other local runs.
+For synthetic runs of your own applications, set `KEELMATRIX_NO_TELEMETRY=1` before startup.
 
 Public pushes to `main` validate Windows, Linux, and macOS. An iconless
 development push runs pre-icon checks. Once the root icon is present, the push

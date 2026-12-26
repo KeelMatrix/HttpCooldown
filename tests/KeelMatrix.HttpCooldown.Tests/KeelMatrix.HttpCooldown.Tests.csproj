@@ -10,6 +10,7 @@
     <PackageReference Include="xunit" PrivateAssets="all" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <ProjectReference Include="../../src/KeelMatrix.HttpCooldown/KeelMatrix.HttpCooldown.csproj" />
+    <Compile Include="../../examples/SharedPool/ValidationTelemetry.cs" Link="ValidationTelemetry.cs" />
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>
