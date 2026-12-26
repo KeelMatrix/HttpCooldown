@@ -1448,6 +1448,6 @@ $packageReadme = Get-Content "$PSScriptRoot/../src/KeelMatrix.HttpCooldown/READM
 Assert-Release $Tag $Version $changelog $rootReadme $packageReadme
 
 if ((Get-Content "$PSScriptRoot/../src/KeelMatrix.HttpCooldown/PublicAPI.Unshipped.txt" -Raw).Trim() -cne '#nullable enable') {
-    throw 'Promote the accepted public API to the shipped baseline during release finalization.'
+    throw 'Move accepted API entries to PublicAPI.Shipped.txt and leave only #nullable enable in PublicAPI.Unshipped.txt.'
 }
 $Version

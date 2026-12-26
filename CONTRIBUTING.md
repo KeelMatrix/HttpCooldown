@@ -36,8 +36,11 @@ iconless development commit. The release workflow requires successful full
 validation on a push to `main` for the exact tagged commit, finalized release
 documentation, and NuGet.org Trusted Publishing configured for `release.yml`.
 Validation checks the visible install instructions in both READMEs, the
-release changelog entry, and the promoted API baseline before building the
-release archives. For the first tag, use `# Changelog`, a short purpose
+release changelog entry, and the API baseline before building the release
+archives. Record the accepted 0.1.0 API in `PublicAPI.Shipped.txt` and leave
+only `#nullable enable` in `PublicAPI.Unshipped.txt`.
+
+For the first tag, use `# Changelog`, a short purpose
 paragraph, an empty `## [Unreleased]` section, and one
 `## [0.1.0] - YYYY-MM-DD` section. Put substantive Markdown bullets under
 `### Added`. The bracketed section labels may use untitled Markdown reference
